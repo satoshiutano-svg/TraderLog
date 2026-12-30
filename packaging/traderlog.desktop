@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=TraderLog
+GenericName=Trading Journal
+Comment=Local-first trading journal — your data stays on your PC
+Exec=traderlog
+Icon=traderlog
+Terminal=false
+Categories=Office;Finance;
+Keywords=trading;journal;trade;forex;stocks;crypto;equity;P&L;risk;
+StartupNotify=true
+StartupWMClass=traderlog
+SingleMainWindow=true

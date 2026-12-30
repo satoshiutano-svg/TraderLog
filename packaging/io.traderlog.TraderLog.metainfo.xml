@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.traderlog.TraderLog</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>TraderLog</name>
+  <summary>Local-first trading journal</summary>
+  <developer id="io.traderlog">
+    <name>Ulfat Khan</name>
+  </developer>
+  <description>
+    <p>
+      TraderLog is a fast, private trading journal for your desktop. Log your trades,
+      review your equity curve, tag your setups and keep a daily journal — everything
+      is stored in a single SQLite file on your PC.
+    </p>
+    <ul>
+      <li>Dashboard with net P&amp;L, win rate, profit factor, expectancy, drawdown and an interactive equity curve</li>
+      <li>Filterable trade log with notes, setups, emotions, ratings and tags</li>
+      <li>Daily journal with mood, a five-point rules checklist and free notes</li>
+      <li>Reports by symbol, setup, session, weekday, hour and hold time</li>
+      <li>No account, no subscription, no telemetry, no browser</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">traderlog.desktop</launchable>
+  <url type="homepage">https://github.com/satoshiutano-svg/TraderLog</url>
+  <url type="bugtracker">https://github.com/satoshiutano-svg/TraderLog/issues</url>
+  <categories>
+    <category>Office</category>
+    <category>Finance</category>
+  </categories>
+  <keywords>
+    <keyword>trading</keyword>
+    <keyword>journal</keyword>
+    <keyword>trades</keyword>
+    <keyword>forex</keyword>
+    <keyword>stocks</keyword>
+    <keyword>crypto</keyword>
+    <keyword>equity</keyword>
+    <keyword>P&amp;L</keyword>
+  </keywords>
+  <provides>
+    <binary>traderlog</binary>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-12-30">
+      <description>
+        <p>First release: dashboard, trades, journal, reports, settings and demo data.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

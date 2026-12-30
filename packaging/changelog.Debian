@@ -1,0 +1,6 @@
+traderlog (0.1.0) unstable; urgency=medium
+
+  * Initial release: dashboard, trades, journal, reports, settings, demo data,
+    brand icon and desktop integration.
+
+ -- Ulfat Khan <trader@local>  Wed, 30 Dec 2026 09:20:00 +0500
