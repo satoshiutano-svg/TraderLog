@@ -8,12 +8,12 @@ that actually improve your trading.
 
 ```
 ┌─ TraderLog ──────────────────────────────────────────────────────────────┐
-│  Dashboard   KPI cards · equity curve · P&L calendar · breakdowns        │
-│  Trades      filter, search, virtualized table, journal + meta editor    │
-│  Journal     daily notes, mood, 5-point rules checklist                  │
-│  Reports     by symbol / setup / session / weekday / hour / hold time,   │
-│              R-multiple distribution, risk & streak stats                │
-│  Settings    starting balance, timezone, CSV export, demo reset          │
+│  Dashboard   hero P&L · equity curve · KPI tiles · calendar · breakdowns │
+│  Trades      filter bar, virtualized table, detail + journal editor      │
+│  Journal     two-pane day list + editor, mood, rules checklist, autosave │
+│  Reports     summary strip, breakdown tables, R distribution, risk stats │
+│  Accounts    live MT5 balance + status, connect form, manual import      │
+│  Settings    accounts, starting balance, timezone, export, demo reset    │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -30,12 +30,25 @@ that actually improve your trading.
   trade`, `No revenge trading`, `No overtrading`, `Journaled my trades`) and free notes. Day list
   shows each day's P&L and trade count.
 - **Reports** — full breakdown tables for 8 dimensions, R-multiple histogram, risk & streak stats.
-- **Settings** — starting balance (drives return %, drawdown, equity curve), timezone offset
-  (defaults to the system timezone, PKT = +300 min), CSV export, and a two-step reset that
-  regenerates the demo data.
-- **Demo data** — first launch seeds 180 days of realistic trades across 6 symbols (EURUSD, GBPUSD,
-  XAUUSD, US30, BTCUSD, NAS100), 5 setups, emotions, tags and some journal entries so the app is
-  never empty. Built-in deterministic generator, no network needed.
+- **Accounts (live MT5 sync)** — active account card with balance, live status and last sync; connect a MetaTrader 5 account with broker server search
+  (2,800+ bundled server names), account number and password (investor / read-only password works,
+  optional "Remember password" in GNOME Keyring). A pure-Rust background worker speaks the broker's
+  WebTerminal protocol directly over TLS — no MT5 terminal, no Wine, no Go/Python helper — and
+  auto-syncs balance + closed deals every 60 s (Sync now for instant refresh). Read-only commands
+  only; passwords never touch SQLite or logs. Manual fallback under "Manual sync & import": a
+  watched folder for statements and the bundled `TraderLogSync.mq5` EA spool, plus HTML/CSV/JSONL
+  import. Re-imports are incremental (deals stored by ticket, positions rebuilt and upserted).
+- **Settings** — accounts manager (add / edit / switch / delete: name, broker, MT5 login, server,
+  currency, starting balance, demo flag), timezone offset (defaults to the system timezone,
+  PKT = +300 min), risk per trade, CSV export, reduce-motion toggle, onboarding replay, and a
+  confirm-guarded reset that regenerates the demo data.
+- **First-run setup** — a fresh database opens a 4-step wizard instead of an empty app: choose
+  Connect MT5 / Explore with demo data / Start blank, then quick setup (currency, timezone,
+  starting balance, risk %). You can replay it from Settings anytime.
+- **Demo data** — only created when you pick "Explore with demo data" in the wizard or Reset demo
+  in Settings: 180 days of realistic trades across 6 symbols (EURUSD, GBPUSD, XAUUSD, US30, BTCUSD,
+  NAS100), 5 setups, emotions, tags and some journal entries. Built-in deterministic generator,
+  no network needed.
 
 ## Stack
 
@@ -55,7 +68,7 @@ source ~/.local/share/toolchains/global-env/env.sh
 
 cargo run --release          # build + open the window
 cargo build --release        # binary at target/release/traderlog
-cargo test                   # unit tests: metrics, ingest, db, demo
+cargo test                   # unit tests: metrics, ingest, db, demo, mt5 parsers
 ```
 
 Or use the helper scripts:
@@ -68,8 +81,8 @@ Or use the helper scripts:
 ### Install on Linux (.deb)
 
 ```bash
-./package-deb.sh                                    # icons + release build + dist/traderlog_0.1.0_amd64.deb
-sudo apt install ./dist/traderlog_0.1.0_amd64.deb   # binary, icon, menu entry, AppStream metadata
+./package-deb.sh                                    # icons + release build + dist/traderlog_0.1.1_amd64.deb
+sudo apt install ./dist/traderlog_0.1.1_amd64.deb   # binary, icon, menu entry, AppStream metadata
 gtk-launch traderlog                                # or pick TraderLog in Applications
 ```
 
@@ -109,6 +122,58 @@ traderlog --help
 TRADERLOG_DB=/path.db traderlog    # custom database file
 ```
 
+The window opens maximized on every launch (first launch included) — it fills the screen but
+keeps the normal title bar and dock. `F11` toggles true fullscreen; un-maximizing or leaving
+fullscreen restores the remembered windowed size (`win_w` / `win_h` settings).
+`TRADERLOG_SIZE=1200x675` starts windowed at a fixed size instead (used by QA screenshots).
+
+### First-run setup
+
+A fresh database has no `onboarded` setting, so the app opens the setup wizard:
+
+1. **How to start** — Connect my MT5 account · Explore with demo data · Start with a blank journal.
+2. **Connect MT5** (only for the MT5 path; "I'll do this later" skips it) — same read-only form as
+   the Accounts page: broker server search, account number, investor password, optional name,
+   remember-password checkbox. Passwords go to the keyring, never SQLite or logs.
+3. **Quick setup** — currency, timezone, starting balance, risk per trade.
+4. **You're set** — summary of what is in place + shortcuts.
+
+Finishing (or skipping with Esc / "Skip setup") writes `onboarded=1`. Existing databases that
+already have data but no `onboarded` key show the wizard once too.
+
+### Keyboard shortcuts
+
+| Key | Action |
+| :--- | :--- |
+| `Ctrl/Cmd+1` … `Ctrl/Cmd+6` | Switch pages: Dashboard, Trades, Journal, Reports, Accounts, Settings |
+| `/` | Jump to Trades and focus the search field |
+| `Ctrl/Cmd+Enter` | Save the Journal entry immediately (autosave runs 800 ms after you stop typing) |
+| `F11` | Toggle fullscreen |
+| `Esc` | Exit fullscreen, close the open dialog, close trade detail, or skip onboarding / wizard step |
+
+### UI and QA environment hooks
+
+| Variable | Effect |
+| :--- | :--- |
+| `TRADERLOG_PAGE=dashboard\|trades\|journal\|reports\|sync\|settings` | Open a page on startup |
+| `TRADERLOG_SIZE=WxH` | Fixed windowed size (skips maximize; for QA) |
+| `TRADERLOG_SHOT=/path/x.ppm` | Render a few frames, save a PPM screenshot, close |
+| `TRADERLOG_SCROLL=<px>` | Scroll the page's main scroll area to an offset |
+| `TRADERLOG_TRADE=1` | Select the latest trade on the Trades page |
+| `TRADERLOG_IMPORT=/path/file` | Import a statement on startup |
+| `TRADERLOG_ACCOUNT_FORM=new\|<id>` | Open the add/edit account form |
+| `TRADERLOG_ACCOUNT_MENU=1` | Open the sidebar account switcher |
+| `TRADERLOG_ONBOARD_STEP=0..3` | Open onboarding at a given step |
+| `TRADERLOG_ONBOARD_CHOICE=mt5\|demo\|blank` | Preselect the onboarding starting choice |
+| `TRADERLOG_SKIP_ONBOARD=1` | Force onboarding open (useful on an already-onboarded DB) |
+| `TRADERLOG_CONN_OPEN=1` | Open the Accounts connect form |
+| `TRADERLOG_CONN_DEMO=1` | Prefill the connect form with demo values (server `fusion`, login, fake password) |
+| `TRADERLOG_CONN_SERVER=…`, `TRADERLOG_CONN_LOGIN=…` | Prefill connect form server / login |
+| `TRADERLOG_TOAST=1` | Show a sample toast on startup |
+| `TRADERLOG_CONFIRM=reset\|delete_account\|delete_trade\|clear_journal\|disconnect` | Open a confirm dialog on startup |
+| `TRADERLOG_WAIT_LIVE=1` | In screenshot mode, wait up to 28 s for a live MT5 snapshot |
+| `TRADERLOG_HELLO_SERVER=<server>` | Server name for the ignored `hello_probe_from_env` live test |
+
 ### Windows build (cross-compile from Linux)
 
 ```bash
@@ -129,20 +194,52 @@ Everything is one SQLite file:
 - Windows: `%APPDATA%\TraderLog\traderlog.db`
 - Override: `TRADERLOG_DB=/path/to/file.db`
 
-Schema (`PRAGMA user_version = 1`):
+Schema (`PRAGMA user_version = 2`, v1 databases migrate automatically):
 
 | Table | What |
 | :--- | :--- |
-| `accounts` | id, name, broker, currency, initial_balance, is_demo |
-| `deals` | raw broker deals (MT5 ticket unique) — ready for the sync layer |
-| `trades` | one row per closed position; `UNIQUE(account_id, position_id)`, upsert on re-import |
+| `accounts` | id, name, broker, login, server, currency, initial_balance, is_demo |
+| `deals` | raw broker deals, `UNIQUE(account_id, ticket)` — source for rebuilt positions |
+| `trades` | one row per position; `UNIQUE(account_id, position_id)`, plus `source` (e.g. `MT5 EA`, `MT5 HTML`) |
 | `trade_meta` | setup, emotion, rating, note per trade |
 | `tags`, `trade_tags` | many-to-many tags |
 | `journal_entries` | date, note, mood, checklist JSON |
-| `settings` | key/value (seeded flag, tz offset) |
+| `sync_events` | import/sync activity log shown on the Accounts page |
+| `sync_files` | fingerprint (path, size, mtime) of already-imported sync files |
+| `settings` | key/value (`onboarded`, `risk_pct`, `win_w`, `win_h`, `reduce_motion`, `tz_offset_mins`, `sync_dir`, `folder_watch`, `server_tz_mins`, `live_balance:<id>`, `live_synced_at:<id>`, …) |
 
 The app loads trades into memory at startup, filters/metrics are pure Rust and recomputed on change.
 SQLite is persistence only.
+
+## MT5 sync
+
+No TraderLog server, no cloud, no telemetry. Live sync talks straight from this PC to your broker's MT5 WebTerminal over TLS; manual sync reads files from disk.
+
+0. **Live sync (default)** — Accounts → search the broker server → account number + password →
+   Connect. The worker resolves the broker's web-terminal host, logs in with read-only commands
+   (account + deal history), imports the deals with the same engine as file imports, then pings
+   to stay alive and refreshes every 60 s. Status, balance and last sync show on the card.
+
+1. **Expert Advisor spool (live)** — save `assets/mq5/TraderLogSync.mq5` from the MT5 Sync page (or
+   copy its source into MetaEditor), compile it, attach it to one chart per account and allow algo
+   trading. On attach it backfills history, then appends every new deal (entries and exits) to
+   `Common\Files\TraderLog\deals_<login>.csv` in UTC. Point the sync folder at that directory — or
+   at `Common\Files` itself, since the watcher also reads one level of subfolders. TraderLog polls
+   every ~2 s, skips unchanged files by size/mtime, stores deals by ticket, rebuilds positions FIFO
+   and upserts them.
+2. **Statement import (manual)** — export from MT5 (`Toolbox → History → Report` HTML, or deals /
+   positions CSV) or MT4 and drop it in the sync folder or import it from the page. Supported:
+   MT5 HTML statement (positions table preferred, deals table fallback), MT5 deals CSV, MT4/MT5
+   positions CSV, TraderLog CSV export, and JSONL/JSON deal spools. UTF-16 and BOM files, quoted
+   fields and `;` / `,` / tab delimiters are handled.
+3. **Clock** — statement timestamps are broker server time: pick the broker's UTC offset on the
+   import card (UTC+0 … UTC+3). EA spool files are always UTC and are never shifted.
+4. **Accounts** — files named `deals_<login>.csv` go to the account whose MT5 login matches; all
+   other imports go to the active account. Importing a statement fills empty login/server/broker
+   fields from the report header. Re-importing a statement updates positions in place and keeps
+   your journal notes, setup, emotion, rating and tags.
+5. **Uninstalling the EA** — remove it from the chart and delete the spool file; nothing else is
+   touched.
 
 ### Metric conventions
 
@@ -161,11 +258,10 @@ SQLite is persistence only.
 
 ## Roadmap
 
-- **Phase 2 — MT5 sync**: MQL5 Expert Advisor writes deal events to a spool file (and/or exports the
-  MT5 HTML/CSV report); TraderLog ingests deals with `ingest::build_trades` (handles partial fills,
-  in/out, reversal, multi-deal positions) and upserts by position id.
-- **v2 ideas**: what-if / evaluator simulation, insight engine ("you lose most on Fridays after
-  2 losses"), playbooks, trade replay, multi-account dashboards.
+- **Done — MT5 sync**: pure-Rust live MT5 WebTerminal sync (auto + Sync now), local folder sync,
+  MQL5 EA deal spool + HTML/CSV/JSONL importers, multi-account manager and sync activity log.
+- **Next ideas**: what-if / evaluator simulation, insight engine ("you lose most on Fridays after
+  2 losses"), playbooks, trade replay, multi-account comparison dashboard.
 
 ## License
 

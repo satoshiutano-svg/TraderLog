@@ -1,185 +1,304 @@
-//! Journal page: day rail with P&L, editorial writing surface, mood + rules checklist.
+//! Journal page: two-pane day list + editor with autosave, mood and rules checklist.
+//! The editor header and action footer stay pinned; only the middle content scrolls.
 
 use crate::app::App;
 use crate::demo;
 use crate::metrics;
 use crate::theme::{self, *};
-use chrono::{Duration, NaiveDate};
-use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, Layout, RichText, Sense, Stroke, Ui};
-use std::collections::HashSet;
+use chrono::{Datelike, Duration, NaiveDate};
+use eframe::egui::{
+    self, pos2, vec2, Align2, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, Ui,
+};
+use std::collections::{HashMap, HashSet};
 
-struct DayItem {
-    date: String,
-    label: String,
-    weekday: String,
-    pnl: Option<f64>,
-    trades: i64,
-    has_entry: bool,
+fn snippet_of(note: &str) -> String {
+    let line = note
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut out: String = line.chars().take(64).collect();
+    if line.chars().count() > 64 {
+        out.push('…');
+    }
+    out
+}
+
+/// Switch the open day immediately: flush unsaved edits to the old day, then load the new one.
+fn switch_day(app: &mut App, date: String) {
+    if app.j_date == date {
+        return;
+    }
+    if app.j_dirty || app.journal_snapshot() != app.j_snapshot {
+        app.save_journal_entry();
+    }
+    app.j_date = date;
+    app.load_journal_buffers();
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
-    let today_str = metrics::local_date_str(metrics::now_ms(), app.tz_offset_mins);
+    let now_ms = metrics::now_ms();
+    let tz = app.tz_offset_mins;
+    let today_str = metrics::local_date_str(now_ms, tz);
+    let cur = app.currency.clone();
     let mut go_today = false;
+
     let written = app.journal.len();
-    theme::page_header(ui, "Reflection", "Journal", |ui| {
-        if soft_button(ui, "Today", ACCENT).clicked() {
-            go_today = true;
-        }
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(format!(
-                "{} entr{} saved",
+    theme::page_header(
+        ui,
+        "Reflection",
+        "Journal",
+        "Daily mood, rules and lessons.",
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if icon_button(ui, Icon::Calendar, "Jump to today").clicked() {
+                go_today = true;
+            }
+            ui.label(
+                RichText::new(format!("{written} saved"))
+                    .font(font_mono(11.0))
+                    .color(FAINT),
+            )
+            .on_hover_text(format!(
+                "{} journal entr{} stored locally",
                 written,
                 if written == 1 { "y" } else { "ies" }
-            ))
-            .font(font_regular(11.5))
-            .color(MUTED),
-        );
-    });
-    if go_today && app.j_date != today_str {
-        app.j_date = today_str.clone();
-        app.load_journal_buffers();
+            ));
+        },
+    );
+    if go_today {
+        switch_day(app, today_str.clone());
     }
     ui.add_space(12.0);
 
-    let cur = app.currency.clone();
-    let today = match NaiveDate::parse_from_str(
-        &metrics::local_date_str(metrics::now_ms(), app.tz_offset_mins),
-        "%Y-%m-%d",
-    ) {
+    let today = match NaiveDate::parse_from_str(&today_str, "%Y-%m-%d") {
         Ok(d) => d,
         Err(_) => return,
     };
-    let cal = app.calendar_map();
-    let entry_dates: HashSet<String> = app.journal.iter().map(|e| e.date.clone()).collect();
 
-    let days: Vec<DayItem> = (0..30)
-        .map(|back| {
-            let d = today - Duration::days(back);
-            let date = d.format("%Y-%m-%d").to_string();
-            let c = cal.get(&date);
-            DayItem {
-                label: d.format("%d %b").to_string(),
-                weekday: d.format("%a").to_string(),
-                pnl: c.map(|x| x.pnl),
-                trades: c.map(|x| x.trades).unwrap_or(0),
-                has_entry: entry_dates.contains(&date),
-                date,
-            }
+    // Entries summary map: date -> (has_mood, snippet)
+    let entries: HashMap<String, (bool, String)> = app
+        .journal
+        .iter()
+        .map(|e| {
+            (
+                e.date.clone(),
+                (
+                    e.mood.as_deref().map(|m| !m.is_empty()).unwrap_or(false),
+                    snippet_of(&e.note),
+                ),
+            )
         })
         .collect();
-    let written_recent = days.iter().filter(|d| d.has_entry).count();
+
+    // Build the day list: the last 30 days, then any older dates that have an entry.
+    let mut dates: Vec<NaiveDate> = (0..30).map(|back| today - Duration::days(back)).collect();
+    let in_window: HashSet<String> = dates
+        .iter()
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .collect();
+    let mut older: Vec<NaiveDate> = app
+        .journal
+        .iter()
+        .filter(|e| !in_window.contains(&e.date))
+        .filter_map(|e| NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok())
+        .filter(|d| *d < today - Duration::days(29))
+        .collect();
+    older.sort_by(|a, b| b.cmp(a));
+    older.dedup();
+    dates.extend(older);
+
+    let cal = app.calendar_map();
+    let mut days = Vec::with_capacity(dates.len());
+    let mut written_recent = 0usize;
+    for d in &dates {
+        let date = d.format("%Y-%m-%d").to_string();
+        let c = cal.get(&date);
+        let (has_mood, snippet) = entries.get(&date).cloned().unwrap_or((false, String::new()));
+        let has_entry = entries.contains_key(&date);
+        if has_entry {
+            written_recent += 1;
+        }
+        let label = if d.year() == today.year() {
+            d.format("%a %d %b").to_string()
+        } else {
+            d.format("%a %d %b %y").to_string()
+        };
+        days.push((
+            date,
+            label,
+            c.map(|x| x.pnl),
+            c.map(|x| x.trades).unwrap_or(0),
+            has_entry,
+            has_mood,
+            snippet,
+        ));
+    }
 
     let full_h = ui.available_height().max(180.0);
     let gap = 16.0;
-    let list_w = 248.0f32;
     let full_w = ui.available_width();
+    let list_w = (full_w * 0.27).clamp(224.0, 288.0);
     let editor_w = (full_w - list_w - gap).max(280.0);
     let mut new_date: Option<String> = None;
 
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         ui.horizontal_top(|ui| {
-            // ---------- day rail ----------
+            // ---------- day list ----------
             ui.allocate_ui_with_layout(
                 vec2(list_w, full_h),
                 Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.set_width(list_w);
-                    ui.set_height(full_h);
-                    ui.horizontal(|ui| {
-                        eyebrow(ui, "Last 30 days");
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("{} with notes", written_recent))
-                                    .font(font_regular(10.5))
-                                    .color(FAINT),
-                            );
+                    card_col_h(ui, list_w, full_h, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.horizontal(|ui| {
+                            eyebrow(ui, "Last 30 days");
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{written_recent} notes"))
+                                        .font(font_regular(10.5))
+                                        .color(FAINT),
+                                );
+                            });
                         });
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("journal_days")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                for (date, label, pnl, trades, has_entry, has_mood, snippet) in
+                                    &days
+                                {
+                                    let selected = app.j_date == *date;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 52.0),
+                                        Sense::click(),
+                                    );
+                                    let hover = anim_bool(
+                                        ui.ctx(),
+                                        resp.id.with("day-hov"),
+                                        resp.hovered(),
+                                        0.12,
+                                    );
+                                    let p = ui.painter_at(rect);
+                                    let radius = CornerRadius::same(R_CTRL);
+                                    if selected {
+                                        p.rect_filled(rect, radius, ACCENT_DIM);
+                                        let bar = egui::Rect::from_min_size(
+                                            pos2(rect.left(), rect.top() + 8.0),
+                                            vec2(2.0, rect.height() - 16.0),
+                                        );
+                                        p.rect_filled(bar, CornerRadius::same(1), ACCENT);
+                                    } else if hover > 0.01 {
+                                        p.rect_filled(
+                                            rect,
+                                            radius,
+                                            blend(SURFACE, SURFACE_2, hover),
+                                        );
+                                    }
+
+                                    let x = rect.left() + 12.0;
+                                    let right = rect.right() - 12.0;
+                                    let (pnl_txt, pnl_col) = match (pnl, trades) {
+                                        (Some(pnl), n) if *n > 0 => {
+                                            (money_signed(*pnl, &cur), pnl_color(*pnl))
+                                        }
+                                        _ => ("—".to_string(), FAINT),
+                                    };
+                                    p.text(
+                                        pos2(right, rect.top() + 17.0),
+                                        Align2::RIGHT_CENTER,
+                                        pnl_txt,
+                                        font_mono(11.0),
+                                        pnl_col,
+                                    );
+                                    let sub = if *trades > 0 {
+                                        format!(
+                                            "{} trade{}",
+                                            trades,
+                                            if *trades == 1 { "" } else { "s" }
+                                        )
+                                    } else {
+                                        "no trades".to_string()
+                                    };
+                                    p.text(
+                                        pos2(right, rect.top() + 36.0),
+                                        Align2::RIGHT_CENTER,
+                                        sub,
+                                        font_regular(10.0),
+                                        FAINT,
+                                    );
+
+                                    p.text(
+                                        pos2(x, rect.top() + 17.0),
+                                        Align2::LEFT_CENTER,
+                                        label,
+                                        font_medium(12.8),
+                                        if selected {
+                                            TEXT
+                                        } else {
+                                            blend(MUTED, TEXT, 0.6 + hover * 0.4)
+                                        },
+                                    );
+
+                                    let sub_w = (rect.width() - 24.0 - 78.0).max(40.0);
+                                    let mut sx = x;
+                                    if *has_entry {
+                                        if *has_mood {
+                                            p.circle_filled(
+                                                pos2(sx + 3.0, rect.top() + 36.0),
+                                                2.6,
+                                                PURPLE,
+                                            );
+                                            sx += 10.0;
+                                        }
+                                        let txt = if snippet.is_empty() {
+                                            "Entry".to_string()
+                                        } else {
+                                            snippet.clone()
+                                        };
+                                        let txt = fit_text(
+                                            &p,
+                                            &txt,
+                                            font_regular(10.8),
+                                            (sub_w - (sx - x)).max(30.0),
+                                        );
+                                        p.text(
+                                            pos2(sx, rect.top() + 36.0),
+                                            Align2::LEFT_CENTER,
+                                            txt,
+                                            font_regular(10.8),
+                                            if selected { MUTED } else { FAINT },
+                                        );
+                                    } else {
+                                        p.text(
+                                            pos2(sx, rect.top() + 36.0),
+                                            Align2::LEFT_CENTER,
+                                            "No entry yet",
+                                            font_regular(10.8),
+                                            FAINT,
+                                        );
+                                    }
+
+                                    if resp.has_focus() {
+                                        p.rect_stroke(
+                                            rect.expand(1.0),
+                                            radius,
+                                            Stroke::new(2.0, with_alpha(ACCENT, 118)),
+                                            StrokeKind::Outside,
+                                        );
+                                    }
+                                    if resp
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        new_date = Some(date.clone());
+                                    }
+                                }
+                            });
                     });
-                    ui.add_space(4.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("journal_days")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            for d in &days {
-                                let selected = app.j_date == d.date;
-                                let (rect, resp) = ui
-                                    .allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-                                let hover = ui.ctx().animate_bool_with_time(
-                                    resp.id.with("day-hov"),
-                                    resp.hovered(),
-                                    0.12,
-                                );
-                                let p = ui.painter_at(rect);
-                                let radius = CornerRadius::same(10);
-                                if selected {
-                                    p.rect_filled(rect, radius, blend(BG, ACCENT, 0.15));
-                                    p.rect_stroke(
-                                        rect,
-                                        radius,
-                                        Stroke::new(1.0, blend(BORDER, ACCENT, 0.42)),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    let bar = egui::Rect::from_center_size(
-                                        pos2(rect.left() + 1.5, rect.center().y),
-                                        vec2(3.0, 22.0),
-                                    );
-                                    p.rect_filled(bar, CornerRadius::same(2), ACCENT);
-                                } else if hover > 0.01 {
-                                    p.rect_filled(rect, radius, blend(BG, SURFACE_2, hover * 0.8));
-                                }
-                                if d.has_entry {
-                                    let dot = pos2(rect.left() + 10.0, rect.center().y);
-                                    p.circle_filled(dot, 4.6, with_alpha(ACCENT, 42));
-                                    p.circle_filled(dot, 2.3, ACCENT);
-                                }
-                                let tx = rect.left() + 19.0;
-                                p.text(
-                                    pos2(tx, rect.top() + 17.0),
-                                    Align2::LEFT_CENTER,
-                                    &d.label,
-                                    font_medium(12.6),
-                                    if selected { TEXT } else { blend(MUTED, TEXT, 0.55 + hover * 0.45) },
-                                );
-                                p.text(
-                                    pos2(tx, rect.top() + 36.0),
-                                    Align2::LEFT_CENTER,
-                                    &d.weekday,
-                                    font_regular(10.0),
-                                    FAINT,
-                                );
-                                let (txt, col) = match (d.pnl, d.trades) {
-                                    (Some(pnl), n) if n > 0 => (money_signed(pnl, &cur), pnl_color(pnl)),
-                                    _ => ("—".to_string(), FAINT),
-                                };
-                                p.text(
-                                    pos2(rect.right() - 11.0, rect.top() + 17.0),
-                                    Align2::RIGHT_CENTER,
-                                    txt,
-                                    font_mono(10.8),
-                                    col,
-                                );
-                                let sub = if d.trades > 0 {
-                                    format!("{} trade{}", d.trades, if d.trades == 1 { "" } else { "s" })
-                                } else {
-                                    "no trades".to_string()
-                                };
-                                p.text(
-                                    pos2(rect.right() - 11.0, rect.top() + 36.0),
-                                    Align2::RIGHT_CENTER,
-                                    sub,
-                                    font_regular(10.0),
-                                    FAINT,
-                                );
-                                if resp.clicked() {
-                                    new_date = Some(d.date.clone());
-                                } else if resp.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                            }
-                        });
                 },
             );
 
@@ -189,96 +308,113 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Layout::top_down(egui::Align::Min),
                 |ui| {
                     card_col_h(ui, editor_w, full_h, |ui| {
-                        let mut ed_scroll = egui::ScrollArea::vertical()
-                            .id_salt("journal_editor")
-                            .auto_shrink([false, false]);
-                        if let Ok(v) = std::env::var("TRADERLOG_SCROLL") {
-                            if let Ok(off) = v.trim().parse::<f32>() {
-                                ed_scroll = ed_scroll.vertical_scroll_offset(off);
-                            }
-                        }
-                        ed_scroll.show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 6.0;
-                                let parsed = NaiveDate::parse_from_str(&app.j_date, "%Y-%m-%d");
-                                let (weekday, title) = match parsed {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+
+                        // header: date + autosave status (pinned)
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                let parsed =
+                                    NaiveDate::parse_from_str(&app.j_date, "%Y-%m-%d");
+                                let (eyebrow_txt, title) = match parsed {
                                     Ok(d) => (
-                                        d.format("%A").to_string().to_uppercase(),
+                                        d.format("%A").to_string(),
                                         d.format("%d %B %Y").to_string(),
                                     ),
-                                    Err(_) => ("ENTRY".to_string(), app.j_date.clone()),
+                                    Err(_) => ("Entry".to_string(), app.j_date.clone()),
                                 };
-
-                                // header row: date + save aligned top-right
-                                let mut save_clicked = false;
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        ui.label(
-                                            RichText::new(weekday)
-                                                .font(font_medium(9.6))
-                                                .color(ACCENT),
-                                        );
-                                        ui.label(
-                                            RichText::new(title)
-                                                .font(font_medium(21.0))
-                                                .color(TEXT),
-                                        );
-                                    });
-                                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.spacing_mut().item_spacing.x = 10.0;
-                                        if primary_button(ui, "Save entry").clicked() {
-                                            save_clicked = true;
-                                        }
-                                        if !app.journal_status.is_empty() {
-                                            let ok = !app
-                                                .journal_status
-                                                .to_ascii_lowercase()
-                                                .contains("fail");
-                                            ui.label(
-                                                RichText::new(&app.journal_status)
-                                                    .font(font_regular(11.5))
-                                                    .color(if ok { GREEN } else { RED }),
-                                            );
-                                        }
-                                    });
-                                });
-                                if save_clicked {
-                                    app.save_journal_entry();
+                                ui.label(
+                                    RichText::new(tracked(&eyebrow_txt))
+                                        .font(font_medium(10.0))
+                                        .color(ACCENT),
+                                );
+                                ui.label(
+                                    RichText::new(&title)
+                                        .font(font_medium(20.0))
+                                        .color(TEXT),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                let (txt, col, tip) = if app.j_dirty {
+                                    (
+                                        "Saving…".to_string(),
+                                        ACCENT,
+                                        "Saves automatically after you pause".to_string(),
+                                    )
+                                } else if app.j_saved_at_ms > 0 {
+                                    (
+                                        rel_time(app.j_saved_at_ms, now_ms),
+                                        MUTED,
+                                        format!("Last saved {}", dt_long(app.j_saved_at_ms, tz)),
+                                    )
+                                } else if !app.journal_status.is_empty() {
+                                    (app.journal_status.clone(), MUTED, String::new())
+                                } else {
+                                    (
+                                        "Not saved".to_string(),
+                                        FAINT,
+                                        "Entries save automatically after you pause"
+                                            .to_string(),
+                                    )
+                                };
+                                ui.label(RichText::new(&txt).font(font_regular(11.0)).color(col))
+                                    .on_hover_text(tip);
+                                if !app.j_dirty && app.j_saved_at_ms > 0 {
+                                    let (r, _) = ui.allocate_exact_size(
+                                        vec2(12.0, 12.0),
+                                        Sense::hover(),
+                                    );
+                                    theme::icon(&ui.painter_at(r), r.center(), Icon::Check, GREEN);
                                 }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        hline(ui);
+                        ui.add_space(8.0);
 
-                                // day performance summary
-                                ui.spacing_mut().item_spacing.y = 4.0;
+                        // pinned footer height budget
+                        let footer_h = 38.0;
+                        let scroll_h = (ui.available_height() - footer_h).max(80.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("journal_editor")
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                ui.set_width(ui.available_width());
+
+                                // day performance summary (one compact line)
                                 match cal.get(&app.j_date) {
                                     Some(c) if c.trades > 0 => {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
                                             let pc = pnl_color(c.pnl);
-                                            pill(ui, &money_signed(c.pnl, &cur), pc, with_alpha(pc, 26));
-                                            pill(
-                                                ui,
-                                                &format!("{} trade{}", c.trades, if c.trades == 1 { "" } else { "s" }),
-                                                TEXT,
-                                                with_alpha(SURFACE_2, 255),
+                                            ui.label(
+                                                RichText::new(money_signed(c.pnl, &cur))
+                                                    .font(font_mono(12.0))
+                                                    .color(pc),
                                             );
-                                            pill(
-                                                ui,
-                                                &format!("{} W / {} L", c.wins, c.losses),
-                                                MUTED,
-                                                with_alpha(SURFACE_2, 255),
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} trade{} · {}W / {}L",
+                                                    c.trades,
+                                                    if c.trades == 1 { "" } else { "s" },
+                                                    c.wins,
+                                                    c.losses
+                                                ))
+                                                .font(font_regular(11.5))
+                                                .color(MUTED),
                                             );
                                         });
                                     }
                                     _ => {
                                         ui.label(
-                                            RichText::new("No trades closed on this day — still worth reviewing.")
-                                                .font(font_regular(11.8))
-                                                .color(MUTED),
+                                            RichText::new("No trades closed this day")
+                                                .font(font_regular(11.5))
+                                                .color(FAINT),
                                         );
                                     }
                                 }
-                                ui.add_space(2.0);
-                                hline(ui);
-                                ui.add_space(6.0);
 
                                 // mood
                                 eyebrow(ui, "Mood");
@@ -287,62 +423,118 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                     for m in demo::MOODS {
                                         let sel = app.j_mood == m;
                                         if chip(ui, m, sel, PURPLE).clicked() {
-                                            app.j_mood = if sel { String::new() } else { m.to_string() };
+                                            app.j_mood =
+                                                if sel { String::new() } else { m.to_string() };
                                         }
                                     }
                                 });
 
-                                ui.add_space(8.0);
-
-                                // rules checklist with progress
+                                // rules checklist (two columns when the editor is wide)
+                                if app.j_checklist.len() != demo::CHECKLIST.len() {
+                                    app.j_checklist.resize(demo::CHECKLIST.len(), false);
+                                }
+                                let done = app.j_checklist.iter().filter(|b| **b).count();
+                                let total = app.j_checklist.len();
                                 ui.horizontal(|ui| {
-                                    eyebrow(ui, "Rules checklist");
+                                    eyebrow(ui, "Rules");
                                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                        let done = app.j_checklist.iter().filter(|b| **b).count();
-                                        let total = app.j_checklist.len();
-                                        let col = if total > 0 && done == total { GREEN } else { MUTED };
+                                        let col = if total > 0 && done == total {
+                                            GREEN
+                                        } else {
+                                            FAINT
+                                        };
                                         ui.label(
-                                            RichText::new(format!("{} of {} followed", done, total))
+                                            RichText::new(format!("{done}/{total}"))
                                                 .font(font_mono(10.2))
                                                 .color(col),
-                                        );
+                                        )
+                                        .on_hover_text("Rules followed today");
                                     });
                                 });
-                                for (i, item) in demo::CHECKLIST.iter().enumerate() {
-                                    if i < app.j_checklist.len() {
-                                        checkbox(ui, &mut app.j_checklist[i], item);
+                                let mut checks = app.j_checklist.clone();
+                                if ui.available_width() >= 520.0 {
+                                    let split = (demo::CHECKLIST.len() + 1) / 2;
+                                    ui.columns(2, |cols| {
+                                        for (i, item) in demo::CHECKLIST.iter().enumerate() {
+                                            let col = if i < split { 0 } else { 1 };
+                                            let _ =
+                                                checkbox(&mut cols[col], &mut checks[i], item);
+                                        }
+                                    });
+                                } else {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    for (i, item) in demo::CHECKLIST.iter().enumerate() {
+                                        let _ = checkbox(ui, &mut checks[i], item);
                                     }
+                                    ui.spacing_mut().item_spacing.y = 6.0;
                                 }
+                                app.j_checklist = checks;
 
-                                ui.add_space(8.0);
+                                // notes
                                 eyebrow(ui, "Notes");
-                                text_area(
+                                if app.j_note.trim().is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                                        for (label, starter) in [
+                                            ("What went well", "What went well:\n- "),
+                                            ("What to improve", "What to improve:\n- "),
+                                            ("Tomorrow", "Tomorrow's plan:\n- "),
+                                        ] {
+                                            if chip(ui, label, false, ACCENT).clicked() {
+                                                app.j_note = starter.to_string();
+                                            }
+                                        }
+                                    });
+                                }
+                                let note_rows =
+                                    (((full_h - 470.0) / 20.0).round() as usize).clamp(5, 12);
+                                let _ = text_area(
                                     ui,
                                     &mut app.j_note,
-                                    "What went well? What to fix tomorrow? Market conditions, lessons…",
-                                    9,
+                                    "What went well? What will you do differently?",
+                                    note_rows,
                                 );
-                                ui.add_space(2.0);
                                 ui.horizontal(|ui| {
+                                    let words = app.j_note.split_whitespace().count();
                                     ui.label(
-                                        RichText::new("Stored locally in your private journal.")
-                                            .font(font_regular(10.5))
-                                            .color(FAINT),
+                                        RichText::new(format!(
+                                            "{} word{}",
+                                            words,
+                                            if words == 1 { "" } else { "s" }
+                                        ))
+                                        .font(font_mono(10.2))
+                                        .color(FAINT),
                                     );
-                                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                        let words = app.j_note.split_whitespace().count();
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} word{}",
-                                                words,
-                                                if words == 1 { "" } else { "s" }
-                                            ))
-                                            .font(font_mono(10.0))
-                                            .color(FAINT),
-                                        );
-                                    });
                                 });
                             });
+
+                        // pinned footer (always visible)
+                        ui.add_space(6.0);
+                        hline(ui);
+                        ui.add_space(6.0);
+                        let has_content = !app.j_note.trim().is_empty()
+                            || !app.j_mood.is_empty()
+                            || app.j_checklist.iter().any(|b| *b)
+                            || app.journal.iter().any(|e| e.date == app.j_date);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if soft_button_sized(ui, "Save", ACCENT, 72.0, 32.0, true).clicked()
+                            {
+                                app.flush_journal();
+                                app.toast("Journal saved");
+                            }
+                            kbd(ui, "Ctrl+Enter");
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                let tip = if has_content {
+                                    "Clear this entry…"
+                                } else {
+                                    "Nothing to clear"
+                                };
+                                if icon_button(ui, Icon::Trash, tip).clicked() && has_content {
+                                    app.confirm_clear_journal = true;
+                                }
+                            });
+                        });
                     });
                 },
             );
@@ -350,8 +542,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 
     if let Some(d) = new_date {
-        app.j_date = d;
-        app.load_journal_buffers();
+        switch_day(app, d);
     }
 }
-

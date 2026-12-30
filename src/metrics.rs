@@ -74,6 +74,7 @@ impl Period {
             Period::Week => Some(day_start_local_ms(now_ms, tz_offset_mins) - 6 * 86_400_000),
             Period::Month => Some(day_start_local_ms(now_ms, tz_offset_mins) - 29 * 86_400_000),
             Period::Quarter => Some(day_start_local_ms(now_ms, tz_offset_mins) - 89 * 86_400_000),
+            Period::Year => Some(day_start_local_ms(now_ms, tz_offset_mins) - 364 * 86_400_000),
         }
     }
 }
@@ -594,6 +595,12 @@ mod tests {
         assert_eq!((now - today_start) / 3_600_000, 10);
         assert_eq!(Period::Today.from_ms(now, tz), Some(today_start));
         assert_eq!(Period::Week.from_ms(now, tz), Some(today_start - 6 * 86_400_000));
+        assert_eq!(Period::Month.from_ms(now, tz), Some(today_start - 29 * 86_400_000));
+        assert_eq!(Period::Quarter.from_ms(now, tz), Some(today_start - 89 * 86_400_000));
+        assert_eq!(Period::Year.from_ms(now, tz), Some(today_start - 364 * 86_400_000));
         assert_eq!(Period::All.from_ms(now, tz), None);
+        assert_eq!(Period::ALL, [Period::Week, Period::Month, Period::Quarter, Period::Year, Period::All]);
+        let labels: Vec<&str> = Period::ALL.iter().map(|p| p.label()).collect();
+        assert_eq!(labels, vec!["1W", "1M", "3M", "1Y", "All"]);
     }
 }

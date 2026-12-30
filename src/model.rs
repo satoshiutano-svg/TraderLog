@@ -88,6 +88,9 @@ pub struct Trade {
     pub r_multiple: Option<f64>,
     /// "closed" | "open"
     pub status: String,
+    /// Where the row came from: "" | "Demo" | "MT5 HTML" | "MT5 CSV" | "MT5 EA" | "CSV".
+    #[serde(default)]
+    pub source: String,
     // journal layer
     pub setup: Option<String>,
     pub emotion: Option<String>,
@@ -116,9 +119,45 @@ pub struct Account {
     pub id: i64,
     pub name: String,
     pub broker: String,
+    /// MT5 account number / login (optional).
+    #[serde(default)]
+    pub login: String,
+    /// MT5 broker server, e.g. "Exness-MT5Real8" (optional).
+    #[serde(default)]
+    pub server: String,
     pub currency: String,
     pub initial_balance: f64,
     pub is_demo: bool,
+}
+
+/// One import / sync event shown in the Sync page activity log.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SyncEvent {
+    pub id: i64,
+    pub ts: i64,
+    pub account_id: i64,
+    /// "Manual" | "Folder" | "System"
+    pub kind: String,
+    /// Format label, e.g. "MT5 HTML statement" or "MT5 EA spool".
+    pub source: String,
+    pub detail: String,
+    /// "ok" | "error"
+    pub status: String,
+    pub new_trades: i64,
+    pub updated_trades: i64,
+    pub deals: i64,
+    pub skipped: i64,
+}
+
+/// Fingerprint of a file already ingested from the sync folder.
+#[derive(Clone, Debug, Default)]
+pub struct SyncFile {
+    pub path: String,
+    pub account_id: i64,
+    pub size: i64,
+    pub mtime: i64,
+    pub imported_at: i64,
+    pub trades: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -206,18 +245,49 @@ pub enum Period {
     #[default]
     Month,
     Quarter,
+    Year,
     All,
 }
 
 impl Period {
-    pub const ALL: [Period; 5] = [Period::Today, Period::Week, Period::Month, Period::Quarter, Period::All];
+    /// Periods shown in the UI range control (1W / 1M / 3M / 1Y / All).
+    pub const ALL: [Period; 5] = [
+        Period::Week,
+        Period::Month,
+        Period::Quarter,
+        Period::Year,
+        Period::All,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Period::Today => "Today",
-            Period::Week => "7D",
-            Period::Month => "30D",
-            Period::Quarter => "90D",
+            Period::Week => "1W",
+            Period::Month => "1M",
+            Period::Quarter => "3M",
+            Period::Year => "1Y",
             Period::All => "All",
+        }
+    }
+    /// Human title used in cards ("LAST 30 DAYS").
+    pub fn title(self) -> &'static str {
+        match self {
+            Period::Today => "TODAY",
+            Period::Week => "LAST 7 DAYS",
+            Period::Month => "LAST 30 DAYS",
+            Period::Quarter => "LAST 90 DAYS",
+            Period::Year => "LAST 12 MONTHS",
+            Period::All => "ALL TIME",
+        }
+    }
+    /// Length of the range in days (None for all time).
+    pub fn days(self) -> Option<i64> {
+        match self {
+            Period::Today => Some(1),
+            Period::Week => Some(7),
+            Period::Month => Some(30),
+            Period::Quarter => Some(90),
+            Period::Year => Some(365),
+            Period::All => None,
         }
     }
 }

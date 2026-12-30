@@ -1,140 +1,504 @@
-//! Reports: summary strip, full breakdown tables for every dimension, R distribution, risk stats.
+//! Reports: pinned header (period + CSV export), section tabs, summary strip,
+//! full breakdown tables/charts, R distribution and risk stats.
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::charts;
 use crate::metrics::{breakdown, r_histogram};
-use crate::model::{BreakdownRow, Dim, Summary};
+use crate::model::{BreakdownRow, Dim, Period, Summary};
+use crate::theme;
 use crate::theme::*;
-use crate::views::dashboard::page_header;
+use chrono::NaiveDate;
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, Sense, Stroke, Ui,
+    self, pos2, vec2, Align2, Color32, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, Ui,
 };
 
-fn two_col(
-    ui: &mut Ui,
-    w: f32,
-    gap: f32,
-    left: impl FnOnce(&mut Ui),
-    right: impl FnOnce(&mut Ui),
-) {
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        ui.horizontal_top(|ui| {
-            card_col(ui, w, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                left(ui);
-            });
-            card_col(ui, w, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                right(ui);
-            });
-        });
-    });
+const GAP: f32 = SP12;
+const NARROW_BREAK: f32 = 760.0;
+const ROW_H: f32 = 32.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Overview,
+    Breakdowns,
+    Risk,
 }
 
-/// Rows a table reserves so paired cards in a row share the same height.
-fn reserved_rows(a: &[BreakdownRow], b: &[BreakdownRow]) -> usize {
-    a.len().min(12).max(6).max(b.len().min(12))
+impl Tab {
+    fn from_idx(i: usize) -> Self {
+        match i {
+            1 => Tab::Breakdowns,
+            2 => Tab::Risk,
+            _ => Tab::Overview,
+        }
+    }
+}
+
+fn tab_id() -> egui::Id {
+    egui::Id::unique("reports_tab")
+}
+
+fn active_tab(ui: &Ui) -> Tab {
+    ui.ctx()
+        .data(|d| d.get_temp::<u8>(tab_id()))
+        .map(|v| Tab::from_idx(v as usize))
+        .unwrap_or(Tab::Overview)
+}
+
+fn short_date(iso: &str) -> String {
+    NaiveDate::parse_from_str(iso, "%Y-%m-%d")
+        .map(|d| d.format("%d %b").to_string())
+        .unwrap_or_else(|_| iso.to_string())
+}
+
+/// Two equal-width cards when there is room, stacked otherwise. The closure gets the card width.
+fn paired(
+    ui: &mut Ui,
+    avail: f32,
+    gap: f32,
+    left: impl FnOnce(&mut Ui, f32),
+    right: impl FnOnce(&mut Ui, f32),
+) {
+    if avail >= NARROW_BREAK {
+        let w = ((avail - gap) / 2.0).floor();
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.horizontal_top(|ui| {
+                left(ui, w);
+                right(ui, w);
+            });
+        });
+    } else {
+        left(ui, avail);
+        ui.add_space(gap);
+        right(ui, avail);
+    }
+}
+
+/// Stat rows laid out in `cols` columns (row-major); stacks to one column when `cols == 1`.
+fn stat_grid(ui: &mut Ui, items: &[(&str, String, Color32)], cols: usize) {
+    if items.is_empty() {
+        return;
+    }
+    let cols = cols.max(1);
+    let gap = SP24;
+    let col_w = (((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor()).max(120.0);
+    let rows = (items.len() + cols - 1) / cols;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for c in 0..cols {
+            ui.allocate_ui_with_layout(
+                vec2(col_w, rows as f32 * 28.0),
+                Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.set_width(col_w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for r in 0..rows {
+                        if let Some((label, value, color)) = items.get(r * cols + c) {
+                            stat_line(ui, label, value, *color);
+                        }
+                    }
+                },
+            );
+        }
+    });
 }
 
 fn summary_strip(ui: &mut Ui, s: &Summary, cur: &str) {
     let outer_w = ui.available_width();
-    egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(16))
-        .inner_margin(egui::Margin::same(18))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 8],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_rgba_premultiplied(0, 0, 0, 56),
-        })
-        .show(ui, |ui| {
-            let inner_w = (outer_w - 36.0).max(100.0);
-            ui.set_width(inner_w);
-            let (rect, _) = ui.allocate_exact_size(vec2(inner_w, 62.0), Sense::hover());
-            let p = ui.painter_at(rect);
+    card_frame().show(ui, |ui| {
+        let inner_w = (outer_w - PAD * 2.0).max(100.0);
+        ui.set_width(inner_w);
 
-            let items: [(&str, String, Color32, String); 6] = [
-                (
-                    "NET P&L",
-                    money_signed(s.net_pnl, cur),
-                    pnl_color(s.net_pnl),
-                    match s.return_pct {
-                        Some(v) => format!("{:+.2}% return", v * 100.0),
-                        None => "no trades".into(),
-                    },
-                ),
-                (
-                    "WIN RATE",
-                    s.win_rate.map(pct).unwrap_or_else(|| "—".into()),
-                    TEXT,
-                    format!("{}W / {}L / {}BE", s.wins, s.losses, s.breakeven),
-                ),
-                (
-                    "PROFIT FACTOR",
-                    s.profit_factor.map(|v| format!("{:.2}", v)).unwrap_or_else(|| "—".into()),
-                    match s.profit_factor {
-                        Some(v) if v >= 1.0 => GREEN,
-                        Some(_) => RED,
-                        None => MUTED,
-                    },
-                    "gross win ÷ loss".into(),
-                ),
-                (
-                    "EXPECTANCY",
-                    s.expectancy.map(|v| money_signed(v, cur)).unwrap_or_else(|| "—".into()),
-                    pnl_color(s.expectancy.unwrap_or(0.0)),
-                    "per trade".into(),
-                ),
-                (
-                    "AVG R",
-                    s.avg_r.map(r_mult).unwrap_or_else(|| "—".into()),
-                    pnl_color(s.avg_r.unwrap_or(0.0)),
-                    "per trade".into(),
-                ),
-                (
-                    "MAX DRAWDOWN",
-                    money_signed(-s.max_dd, cur),
-                    if s.max_dd > 0.0 { RED } else { MUTED },
-                    match s.max_dd_pct {
-                        Some(v) => format!("{} of peak", pct(v)),
-                        None => "no drawdown".into(),
-                    },
-                ),
-            ];
-            let col_w = rect.width() / 6.0;
-            for (i, (label, value, col, sub)) in items.iter().enumerate() {
-                let x0 = rect.left() + col_w * i as f32;
-                if i > 0 {
-                    p.line_segment(
-                        [
-                            pos2(x0 - 2.0, rect.top() + 6.0),
-                            pos2(x0 - 2.0, rect.bottom() - 6.0),
-                        ],
-                        Stroke::new(1.0, with_alpha(BORDER, 170)),
-                    );
-                }
-                let tx = x0 + if i == 0 { 2.0 } else { 12.0 };
-                let max_w = col_w - 16.0;
-                p.text(pos2(tx, rect.top() + 6.0), Align2::LEFT_CENTER, *label, font_medium(8.8), FAINT);
-                let fsize = fit_size(&p, value, font_mono, max_w, 18.0, 11.5);
-                p.text(pos2(tx, rect.top() + 29.0), Align2::LEFT_CENTER, value, font_mono(fsize), *col);
-                let sub_txt = fit_text(&p, sub, font_regular(10.3), max_w);
-                p.text(pos2(tx, rect.top() + 50.0), Align2::LEFT_CENTER, sub_txt, font_regular(10.3), FAINT);
+        let pf_color = match s.profit_factor {
+            Some(v) if v >= 1.0 => blend(TEXT, GREEN, 0.65),
+            Some(_) => blend(TEXT, RED, 0.65),
+            None => MUTED,
+        };
+        let items: [(&str, String, Color32, String); 6] = [
+            (
+                "NET P&L",
+                money_signed(s.net_pnl, cur),
+                pnl_color(s.net_pnl),
+                match s.return_pct {
+                    Some(v) => format!("{:+.2}% return", v * 100.0),
+                    None => "no trades".into(),
+                },
+            ),
+            (
+                "WIN RATE",
+                s.win_rate.map(pct).unwrap_or_else(|| "—".into()),
+                TEXT,
+                format!("{}W / {}L / {}BE", s.wins, s.losses, s.breakeven),
+            ),
+            (
+                "PROFIT FACTOR",
+                s.profit_factor.map(|v| format!("{:.2}", v)).unwrap_or_else(|| "—".into()),
+                pf_color,
+                "gross win / loss".into(),
+            ),
+            (
+                "EXPECTANCY",
+                s.expectancy.map(|v| money_signed(v, cur)).unwrap_or_else(|| "—".into()),
+                pnl_color(s.expectancy.unwrap_or(0.0)),
+                "per trade".into(),
+            ),
+            (
+                "AVG R",
+                s.avg_r.map(r_mult).unwrap_or_else(|| "—".into()),
+                pnl_color(s.avg_r.unwrap_or(0.0)),
+                "per trade".into(),
+            ),
+            (
+                "MAX DRAWDOWN",
+                money_signed(-s.max_dd, cur),
+                if s.max_dd > 0.0001 { RED } else { MUTED },
+                match s.max_dd_pct {
+                    Some(v) => format!("{} of peak", pct(v)),
+                    None => "no drawdown".into(),
+                },
+            ),
+        ];
+
+        let cols: usize = if inner_w >= 640.0 { 6 } else { 3 };
+        let rows = (items.len() + cols - 1) / cols;
+        let cell_h = 66.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(inner_w, cell_h * rows as f32), Sense::hover());
+        let p = ui.painter_at(rect);
+        let col_w = rect.width() / cols as f32;
+
+        for (i, (label, value, col, sub)) in items.iter().enumerate() {
+            let r = i / cols;
+            let c = i % cols;
+            let x0 = rect.left() + col_w * c as f32;
+            let y0 = rect.top() + cell_h * r as f32;
+
+            if c > 0 {
+                p.line_segment(
+                    [
+                        pos2(x0, y0 + 10.0),
+                        pos2(x0, y0 + cell_h - 10.0),
+                    ],
+                    Stroke::new(1.0, BORDER),
+                );
             }
+            if r > 0 && c == 0 {
+                p.line_segment(
+                    [pos2(rect.left(), y0), pos2(rect.right(), y0)],
+                    Stroke::new(1.0, with_alpha(BORDER, 140)),
+                );
+            }
+
+            let tx = x0 + if c == 0 { 2.0 } else { 16.0 };
+            let max_w = (col_w - (if c == 0 { 2.0 } else { 16.0 }) - 12.0).max(24.0);
+            p.text(
+                pos2(tx, y0 + 13.0),
+                Align2::LEFT_CENTER,
+                tracked(label),
+                font_medium(11.0),
+                FAINT,
+            );
+            let fsize = fit_size(&p, value, font_mono, max_w, 20.0, 12.0);
+            p.text(
+                pos2(tx, y0 + 36.0),
+                Align2::LEFT_CENTER,
+                value,
+                font_mono(fsize),
+                *col,
+            );
+            let sub_txt = fit_text(&p, sub, font_regular(11.0), max_w);
+            p.text(
+                pos2(tx, y0 + 56.0),
+                Align2::LEFT_CENTER,
+                &sub_txt,
+                font_regular(11.0),
+                FAINT,
+            );
+        }
+    });
+}
+
+fn chart_empty(ui: &mut Ui, height: f32, msg: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        msg,
+        font_regular(12.0),
+        MUTED,
+    );
+}
+
+fn empty_period_card(app: &mut App, ui: &mut Ui) {
+    let outer_w = ui.available_width();
+    let has_any_trades = !app.trades.is_empty();
+    let period = app.period;
+    let mut go_accounts = false;
+    let mut show_all = false;
+
+    card_frame().show(ui, |ui| {
+        ui.set_width((outer_w - PAD * 2.0).max(100.0));
+        ui.horizontal(|ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+            let p = ui.painter_at(icon_rect);
+            p.rect_filled(icon_rect, CornerRadius::same(R_CTRL), SURFACE_2);
+            p.rect_stroke(
+                icon_rect,
+                CornerRadius::same(R_CTRL),
+                Stroke::new(1.0, BORDER),
+                StrokeKind::Inside,
+            );
+            icon(&p, icon_rect.center(), Icon::Reports, MUTED);
+
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let (title, body) = if has_any_trades {
+                    (
+                        "No closed trades in this period",
+                        "Pick a longer range to see your reports.",
+                    )
+                } else {
+                    (
+                        "No trades yet",
+                        "Import a statement or sync an account to see reports.",
+                    )
+                };
+                ui.label(RichText::new(title).font(font_medium(13.0)).color(TEXT));
+                ui.label(RichText::new(body).font(font_regular(12.0)).color(MUTED));
+            });
+
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if has_any_trades {
+                    if period != Period::All && soft_button(ui, "All time", ACCENT).clicked() {
+                        show_all = true;
+                    }
+                } else if soft_button(ui, "Go to Accounts", ACCENT).clicked() {
+                    go_accounts = true;
+                }
+            });
         });
+    });
+
+    if go_accounts {
+        app.page = Page::Sync;
+    }
+    if show_all {
+        app.period = Period::All;
+        app.dirty = true;
+    }
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
-    page_header(app, ui, "Analytics", "Reports");
-    ui.add_space(14.0);
-    let cur = app.currency.clone();
-    let s = app.summary.clone();
-    let tz = app.tz_offset_mins;
-    let gap = 14.0;
+    // ---------- pinned header: title, helper line, period range, secondary export ----------
+    theme::page_header(
+        ui,
+        "Analytics",
+        "Reports",
+        "Edge and risk by symbol, setup and session.",
+        |ui| {
+            ui.spacing_mut().item_spacing.x = SP8;
+            if soft_button(ui, "Export CSV", MUTED)
+                .on_hover_text("Save all closed trades as a CSV file")
+                .clicked()
+            {
+                app.export_csv();
+                let status = app.settings_status.clone();
+                if status.starts_with("Export failed") {
+                    app.toast_error(status);
+                } else {
+                    app.toast(status);
+                }
+            }
+            let items: Vec<(&str, bool)> =
+                Period::ALL.iter().map(|p| (p.label(), app.period == *p)).collect();
+            if let Some(i) = segmented(ui, &items) {
+                app.period = Period::ALL[i];
+                app.dirty = true;
+            }
+        },
+    );
 
+    ui.add_space(SP12);
+
+    // ---------- pinned section tabs ----------
+    let tab = active_tab(ui);
+    let total = app.filtered.len();
+    ui.horizontal(|ui| {
+        let tab_items = [
+            ("Overview", tab == Tab::Overview),
+            ("Breakdowns", tab == Tab::Breakdowns),
+            ("Risk", tab == Tab::Risk),
+        ];
+        if let Some(i) = segmented(ui, &tab_items) {
+            ui.ctx().data_mut(|d| d.insert_temp(tab_id(), i as u8));
+        }
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            let meta = format!(
+                "{} · {} {}",
+                app.period.title(),
+                total,
+                if total == 1 { "trade" } else { "trades" }
+            );
+            ui.label(RichText::new(meta).font(font_medium(11.0)).color(FAINT));
+        });
+    });
+
+    ui.add_space(SP8);
+    hline(ui);
+    ui.add_space(SP12);
+
+    // ---------- scrollable report body ----------
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt("reports_scroll")
+        .auto_shrink([false, false]);
+    if let Ok(v) = std::env::var("TRADERLOG_SCROLL") {
+        if let Ok(off) = v.trim().parse::<f32>() {
+            scroll = scroll.vertical_scroll_offset(off);
+        }
+    }
+
+    scroll.show(ui, |ui| {
+        if app.filtered.is_empty() {
+            empty_period_card(app, ui);
+            ui.add_space(GAP);
+            return;
+        }
+        let cur = app.currency.clone();
+        let avail = ui.available_width();
+        match tab {
+            Tab::Overview => overview_tab(ui, app, &cur, avail),
+            Tab::Breakdowns => breakdowns_tab(ui, app, &cur, avail),
+            Tab::Risk => risk_tab(ui, app, &cur, avail),
+        }
+        ui.add_space(GAP);
+    });
+}
+
+// ---------- Overview ----------
+
+fn overview_tab(ui: &mut Ui, app: &App, cur: &str, avail: f32) {
+    let s = &app.summary;
+    let tz = app.tz_offset_mins;
+    summary_strip(ui, s, cur);
+    ui.add_space(GAP);
+
+    let syms = breakdown(&app.filtered, Dim::Symbol, tz);
+    let setups = breakdown(&app.filtered, Dim::Setup, tz);
+
+    paired(
+        ui,
+        avail,
+        GAP,
+        |ui, w| {
+            card_col(ui, w, |ui| {
+                section_title(ui, "Top symbols");
+                helper_text(ui, "Net P&L by symbol");
+                ui.add_space(SP8);
+                charts::breakdown_bars(ui, &syms, 5, cur);
+            });
+        },
+        |ui, w| {
+            card_col(ui, w, |ui| {
+                section_title(ui, "Top setups");
+                helper_text(ui, "Net P&L by setup");
+                ui.add_space(SP8);
+                charts::breakdown_bars(ui, &setups, 5, cur);
+            });
+        },
+    );
+    ui.add_space(GAP);
+
+    let streak_text = if s.current_streak > 0 {
+        format!("{} wins", s.current_streak)
+    } else if s.current_streak < 0 {
+        format!("{} losses", -s.current_streak)
+    } else {
+        "—".into()
+    };
+    let streak_col = if s.current_streak > 0 {
+        GREEN
+    } else if s.current_streak < 0 {
+        RED
+    } else {
+        MUTED
+    };
+    let best_day = s
+        .best_day
+        .as_ref()
+        .map(|d| (format!("{} · {}", short_date(&d.date), money_signed(d.pnl, cur)), pnl_color(d.pnl)))
+        .unwrap_or_else(|| ("—".into(), MUTED));
+    let worst_day = s
+        .worst_day
+        .as_ref()
+        .map(|d| (format!("{} · {}", short_date(&d.date), money_signed(d.pnl, cur)), pnl_color(d.pnl)))
+        .unwrap_or_else(|| ("—".into(), MUTED));
+
+    let items: Vec<(&str, String, Color32)> = vec![
+        ("Trading days", format!("{} ({} win / {} loss)", s.trading_days, s.winning_days, s.losing_days), TEXT),
+        ("Avg hold time", s.avg_hold_secs.map(|v| duration(v as i64)).unwrap_or_else(|| "—".into()), TEXT),
+        ("Day win rate", s.day_win_rate.map(pct).unwrap_or_else(|| "—".into()), TEXT),
+        ("Current streak", streak_text, streak_col),
+        ("Best day", best_day.0, best_day.1),
+        ("Worst day", worst_day.0, worst_day.1),
+        ("Costs (commission + swap)", money_signed(s.total_commission + s.total_swap, cur), MUTED),
+        ("Total volume", format!("{:.2} lots", s.total_volume), MUTED),
+    ];
+
+    card_col(ui, avail, |ui| {
+        section_title(ui, "At a glance");
+        ui.add_space(SP12);
+        let inner_w = ui.available_width();
+        let cols = if inner_w >= 560.0 { 2 } else { 1 };
+        stat_grid(ui, &items, cols);
+    });
+}
+
+// ---------- Breakdowns ----------
+
+struct TableSpec<'a> {
+    title: &'a str,
+    rows: &'a [BreakdownRow],
+    empty: &'a str,
+}
+
+fn table_card(ui: &mut Ui, w: f32, spec: &TableSpec, reserved: usize, cur: &str) {
+    card_col(ui, w, |ui| {
+        section_title(ui, spec.title);
+        ui.add_space(SP8);
+        let tw = ui.available_width();
+        breakdown_table(ui, spec.rows, cur, reserved, tw, spec.empty);
+    });
+}
+
+fn table_row(
+    ui: &mut Ui,
+    avail: f32,
+    gap: f32,
+    left: TableSpec,
+    right: TableSpec,
+    cur: &str,
+) {
+    let max_len = left.rows.len().max(right.rows.len());
+    if avail >= NARROW_BREAK {
+        let w = ((avail - gap) / 2.0).floor();
+        let reserved = max_len.max(4);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.horizontal_top(|ui| {
+                table_card(ui, w, &left, reserved, cur);
+                table_card(ui, w, &right, reserved, cur);
+            });
+        });
+    } else {
+        let l_reserved = left.rows.len().max(2);
+        let r_reserved = right.rows.len().max(2);
+        table_card(ui, avail, &left, l_reserved, cur);
+        ui.add_space(gap);
+        table_card(ui, avail, &right, r_reserved, cur);
+    }
+}
+
+fn breakdowns_tab(ui: &mut Ui, app: &App, cur: &str, avail: f32) {
+    let tz = app.tz_offset_mins;
     let sym = breakdown(&app.filtered, Dim::Symbol, tz);
     let setup = breakdown(&app.filtered, Dim::Setup, tz);
     let session = breakdown(&app.filtered, Dim::Session, tz);
@@ -145,203 +509,95 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let side = breakdown(&app.filtered, Dim::Side, tz);
     let tag = breakdown(&app.filtered, Dim::Tag, tz);
 
-    let mut scroll = egui::ScrollArea::vertical()
-        .id_salt("reports_scroll")
-        .auto_shrink([false, false]);
-    if let Ok(v) = std::env::var("TRADERLOG_SCROLL") {
-        if let Ok(off) = v.trim().parse::<f32>() {
-            scroll = scroll.vertical_scroll_offset(off);
-        }
-    }
-    scroll.show(ui, |ui| {
-        let avail = ui.available_width();
-        summary_strip(ui, &s, &cur);
-        ui.add_space(gap);
+    // Charts: symbol and setup P&L bars.
+    paired(
+        ui,
+        avail,
+        GAP,
+        |ui, w| {
+            card_col(ui, w, |ui| {
+                section_title(ui, "Net P&L by symbol");
+                helper_text(ui, "Best and worst symbols in this period");
+                ui.add_space(SP8);
+                charts::breakdown_bars(ui, &sym, 6, cur);
+            });
+        },
+        |ui, w| {
+            card_col(ui, w, |ui| {
+                section_title(ui, "Net P&L by setup");
+                helper_text(ui, "Best and worst setups in this period");
+                ui.add_space(SP8);
+                charts::breakdown_bars(ui, &setup, 6, cur);
+            });
+        },
+    );
+    ui.add_space(GAP);
 
-        let w = ((avail - gap) / 2.0).floor().max(220.0);
-        let tw = (w - PAD * 2.0).max(160.0);
-
-        // Row 1: Symbol | Setup
-        let n = reserved_rows(&sym, &setup);
-        two_col(
-            ui,
-            w,
-            gap,
-            |ui| {
-                section_title(ui, "By symbol");
-                breakdown_table(ui, &sym, &cur, n, tw);
-            },
-            |ui| {
-                section_title(ui, "By setup");
-                breakdown_table(ui, &setup, &cur, n, tw);
-            },
-        );
-        ui.add_space(gap);
-
-        // Row 2: Session | Weekday
-        let n = reserved_rows(&session, &weekday);
-        two_col(
-            ui,
-            w,
-            gap,
-            |ui| {
-                section_title(ui, "By session (UTC entry hour)");
-                breakdown_table(ui, &session, &cur, n, tw);
-            },
-            |ui| {
-                section_title(ui, "By weekday (local close)");
-                breakdown_table(ui, &weekday, &cur, n, tw);
-            },
-        );
-        ui.add_space(gap);
-
-        // Row 3: Hour | Hold time
-        let n = reserved_rows(&hour, &hold);
-        two_col(
-            ui,
-            w,
-            gap,
-            |ui| {
-                section_title(ui, "By entry hour (local)");
-                breakdown_table(ui, &hour, &cur, n, tw);
-            },
-            |ui| {
-                section_title(ui, "By hold time");
-                breakdown_table(ui, &hold, &cur, n, tw);
-            },
-        );
-        ui.add_space(gap);
-
-        // Row 4: R distribution | Risk & streaks
-        two_col(
-            ui,
-            w,
-            gap,
-            |ui| {
-                section_title(ui, "R-multiple distribution");
-                let buckets = r_histogram(&app.filtered);
-                charts::r_histogram(ui, &buckets, &cur);
-            },
-            |ui| {
-                section_title(ui, "Risk & streaks");
-                ui.add_space(1.0);
-                stat_line(
-                    ui,
-                    "Max drawdown",
-                    &money_signed(-s.max_dd, &cur),
-                    if s.max_dd > 0.0 { RED } else { MUTED },
-                );
-                stat_line(
-                    ui,
-                    "Max drawdown %",
-                    &s.max_dd_pct.map(pct).unwrap_or_else(|| "—".into()),
-                    MUTED,
-                );
-                stat_line(
-                    ui,
-                    "Avg win",
-                    &s.avg_win.map(|v| money(v, &cur)).unwrap_or_else(|| "—".into()),
-                    GREEN,
-                );
-                stat_line(
-                    ui,
-                    "Avg loss",
-                    &s.avg_loss.map(|v| money(v, &cur)).unwrap_or_else(|| "—".into()),
-                    RED,
-                );
-                stat_line(
-                    ui,
-                    "Payoff ratio",
-                    &s.payoff.map(|v| format!("{:.2}×", v)).unwrap_or_else(|| "—".into()),
-                    TEXT,
-                );
-                stat_line(
-                    ui,
-                    "Current streak",
-                    &if s.current_streak > 0 {
-                        format!("{} wins", s.current_streak)
-                    } else if s.current_streak < 0 {
-                        format!("{} losses", -s.current_streak)
-                    } else {
-                        "—".into()
-                    },
-                    if s.current_streak >= 0 { GREEN } else { RED },
-                );
-                stat_line(ui, "Best win streak", &format!("{} in a row", s.best_win_streak), GREEN);
-                stat_line(ui, "Worst loss streak", &format!("{} in a row", s.worst_loss_streak), RED);
-                stat_line(
-                    ui,
-                    "Avg hold time",
-                    &s.avg_hold_secs.map(|v| duration(v as i64)).unwrap_or_else(|| "—".into()),
-                    TEXT,
-                );
-                stat_line(
-                    ui,
-                    "Trading days",
-                    &format!("{} ({} win / {} loss)", s.trading_days, s.winning_days, s.losing_days),
-                    TEXT,
-                );
-                stat_line(
-                    ui,
-                    "Costs (comm + swap)",
-                    &money_signed(s.total_commission + s.total_swap, &cur),
-                    MUTED,
-                );
-            },
-        );
-        ui.add_space(gap);
-
-        // Row 5: Side | Tag
-        let n = reserved_rows(&side, &tag);
-        two_col(
-            ui,
-            w,
-            gap,
-            |ui| {
-                section_title(ui, "Long vs short");
-                breakdown_table(ui, &side, &cur, n, tw);
-            },
-            |ui| {
-                section_title(ui, "By tag");
-                breakdown_table(ui, &tag, &cur, n, tw);
-            },
-        );
-        ui.add_space(14.0);
-    });
+    // Tables for every dimension (same coverage as before).
+    table_row(
+        ui,
+        avail,
+        GAP,
+        TableSpec { title: "By symbol", rows: &sym, empty: "No trades in this period" },
+        TableSpec { title: "By setup", rows: &setup, empty: "No trades in this period" },
+        cur,
+    );
+    ui.add_space(GAP);
+    table_row(
+        ui,
+        avail,
+        GAP,
+        TableSpec { title: "By session (UTC entry hour)", rows: &session, empty: "No trades in this period" },
+        TableSpec { title: "By weekday (local close)", rows: &weekday, empty: "No trades in this period" },
+        cur,
+    );
+    ui.add_space(GAP);
+    table_row(
+        ui,
+        avail,
+        GAP,
+        TableSpec { title: "By entry hour (local)", rows: &hour, empty: "No trades in this period" },
+        TableSpec { title: "By hold time", rows: &hold, empty: "No trades in this period" },
+        cur,
+    );
+    ui.add_space(GAP);
+    table_row(
+        ui,
+        avail,
+        GAP,
+        TableSpec { title: "Long vs short", rows: &side, empty: "No trades in this period" },
+        TableSpec { title: "By tag", rows: &tag, empty: "No tagged trades in this period" },
+        cur,
+    );
 }
 
-fn breakdown_table(ui: &mut Ui, rows: &[BreakdownRow], cur: &str, min_rows: usize, table_w: f32) {
-    let shown = rows.len().min(12);
-    let reserved = min_rows.max(shown);
-    let row_h = 27.0;
-
-    if rows.is_empty() {
-        let (rect, _) = ui.allocate_exact_size(
-            vec2(table_w, row_h * (reserved as f32 + 1.0)),
-            Sense::hover(),
-        );
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            "No trades in this period",
-            font_regular(12.0),
-            MUTED,
-        );
-        return;
-    }
-
-    // column widths from the right: net P&L, avg R, PF, win%, trades
-    let widths = [72.0f32, 36.0, 30.0, 34.0, 22.0];
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(table_w, row_h * (reserved as f32 + 1.0)),
+fn breakdown_table(
+    ui: &mut Ui,
+    rows: &[BreakdownRow],
+    cur: &str,
+    reserved: usize,
+    table_w: f32,
+    empty_msg: &str,
+) {
+    let total_rows = reserved.max(rows.len()).max(1);
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(table_w, ROW_H * (total_rows as f32 + 1.0)),
         Sense::hover(),
     );
     let p = ui.painter_at(rect);
-    let hdr = font_medium(8.6);
+    let hdr = font_medium(11.0);
 
+    // Column widths from the right: net P&L, avg R, PF, win%, trades.
+    let widths = [86.0f32, 46.0, 40.0, 42.0, 30.0];
     let mut y = rect.top();
-    let hy = y + row_h / 2.0;
-    p.text(pos2(rect.left() + 2.0, hy), Align2::LEFT_CENTER, "GROUP", hdr.clone(), FAINT);
+    let hy = y + ROW_H / 2.0;
+    p.text(
+        pos2(rect.left() + 9.0, hy),
+        Align2::LEFT_CENTER,
+        tracked("GROUP"),
+        hdr.clone(),
+        FAINT,
+    );
     let mut xr = rect.right();
     for (title, w) in [
         ("NET P&L", widths[0]),
@@ -350,87 +606,298 @@ fn breakdown_table(ui: &mut Ui, rows: &[BreakdownRow], cur: &str, min_rows: usiz
         ("WIN%", widths[3]),
         ("N", widths[4]),
     ] {
-        p.text(pos2(xr - 4.0, hy), Align2::RIGHT_CENTER, title, hdr.clone(), FAINT);
+        p.text(pos2(xr - 4.0, hy), Align2::RIGHT_CENTER, tracked(title), hdr.clone(), FAINT);
         xr -= w;
     }
     p.line_segment(
-        [pos2(rect.left(), y + row_h), pos2(rect.right(), y + row_h)],
-        Stroke::new(1.0, with_alpha(BORDER, 190)),
+        [pos2(rect.left(), y + ROW_H), pos2(rect.right(), y + ROW_H)],
+        Stroke::new(1.0, BORDER),
     );
-    y += row_h;
+    y += ROW_H;
 
-    let key_w = (rect.width() - widths.iter().sum::<f32>() - 14.0).max(40.0);
-    let max_abs = rows[..shown]
+    if rows.is_empty() {
+        let cy = y + (rect.bottom() - y) / 2.0;
+        p.text(
+            pos2(rect.center().x, cy),
+            Align2::CENTER_CENTER,
+            empty_msg,
+            font_regular(12.0),
+            MUTED,
+        );
+        return;
+    }
+
+    let hovered = resp.hover_pos().and_then(|m| {
+        if m.x < rect.left() || m.x > rect.right() || m.y < y || m.y > y + rows.len() as f32 * ROW_H {
+            return None;
+        }
+        let i = ((m.y - y) / ROW_H).floor() as usize;
+        if i < rows.len() { Some(i) } else { None }
+    });
+
+    let key_w = (rect.width() - widths.iter().sum::<f32>() - 16.0).max(48.0);
+    let max_abs = rows
         .iter()
         .map(|r| r.net_pnl.abs())
         .fold(0.0f64, f64::max)
         .max(1e-9);
-    let bar_radius = CornerRadius::same(5);
+    let bar_radius = CornerRadius::same(4);
 
-    for (row_i, r) in rows.iter().take(shown).enumerate() {
-        let cy = y + row_h / 2.0;
+    for (row_i, r) in rows.iter().enumerate() {
+        let cy = y + ROW_H / 2.0;
+        if hovered == Some(row_i) {
+            let hr = egui::Rect::from_min_max(
+                pos2(rect.left() + 1.0, y + 1.0),
+                pos2(rect.right() - 1.0, y + ROW_H - 1.0),
+            );
+            p.rect_filled(hr, CornerRadius::same(R_CTRL), blend(SURFACE, SURFACE_2, 0.8));
+        }
         if row_i > 0 {
+            let sep = if hovered == Some(row_i) || hovered == Some(row_i - 1) {
+                with_alpha(BORDER, 50)
+            } else {
+                with_alpha(BORDER, 110)
+            };
             p.line_segment(
                 [pos2(rect.left(), y), pos2(rect.right(), y)],
-                Stroke::new(1.0, with_alpha(BORDER, 52)),
+                Stroke::new(1.0, sep),
             );
         }
-        // in-cell magnitude bar behind the group label, tinted by sign
-        let share = (r.net_pnl.abs() / max_abs) as f32;
-        let bar_w = 6.0 + share * (key_w - 8.0);
-        let bar = egui::Rect::from_min_size(
-            pos2(rect.left(), cy - 9.5),
-            vec2(bar_w.max(4.0), 19.0),
-        );
-        p.rect_filled(bar, bar_radius, with_alpha(pnl_color(r.net_pnl), 24));
 
-        let key = fit_text(&p, &r.key, font_medium(11.8), key_w - 8.0);
-        p.text(pos2(rect.left() + 5.0, cy), Align2::LEFT_CENTER, key, font_medium(11.8), TEXT);
+        // In-cell magnitude bar behind the group label, tinted by sign.
+        let share = (r.net_pnl.abs() / max_abs) as f32;
+        let bar_w = (6.0 + share * (key_w - 14.0)).min(key_w - 2.0);
+        let bar = egui::Rect::from_min_size(
+            pos2(rect.left() + 2.0, cy - 10.0),
+            vec2(bar_w.max(4.0), 20.0),
+        );
+        p.rect_filled(bar, bar_radius, with_alpha(pnl_color(r.net_pnl), 26));
+
+        let key = fit_text(&p, &r.key, font_medium(12.0), key_w - 12.0);
+        p.text(pos2(rect.left() + 9.0, cy), Align2::LEFT_CENTER, key, font_medium(12.0), TEXT);
 
         let mut xr = rect.right();
+        let net_txt = money_signed(r.net_pnl, cur);
+        let net_fs = fit_size(&p, &net_txt, font_mono, widths[0] - 10.0, 11.5, 8.5);
         p.text(
             pos2(xr - 4.0, cy),
             Align2::RIGHT_CENTER,
-            money_signed(r.net_pnl, cur),
-            font_mono(11.2),
+            net_txt,
+            font_mono(net_fs),
             pnl_color(r.net_pnl),
         );
         xr -= widths[0];
+
         p.text(
             pos2(xr - 4.0, cy),
             Align2::RIGHT_CENTER,
             r.avg_r.map(|v| format!("{:+.2}", v)).unwrap_or_else(|| "—".into()),
-            font_mono(11.0),
+            font_mono(11.5),
             pnl_color(r.avg_r.unwrap_or(0.0)),
         );
         xr -= widths[1];
+
+        let pf_col = match r.profit_factor {
+            Some(v) if v >= 1.0 => blend(TEXT, GREEN, 0.55),
+            Some(_) => blend(TEXT, RED, 0.55),
+            None => MUTED,
+        };
         p.text(
             pos2(xr - 4.0, cy),
             Align2::RIGHT_CENTER,
             r.profit_factor.map(|v| format!("{:.2}", v)).unwrap_or_else(|| "—".into()),
-            font_mono(11.0),
-            match r.profit_factor {
-                Some(v) if v >= 1.0 => blend(TEXT, GREEN, 0.35),
-                Some(_) => blend(TEXT, RED, 0.45),
-                None => MUTED,
-            },
+            font_mono(11.5),
+            pf_col,
         );
         xr -= widths[2];
+
         p.text(
             pos2(xr - 4.0, cy),
             Align2::RIGHT_CENTER,
             r.win_rate.map(|v| format!("{:.0}%", v * 100.0)).unwrap_or_else(|| "—".into()),
-            font_mono(11.0),
-            TEXT,
+            font_mono(11.5),
+            if r.win_rate.is_some() { TEXT } else { MUTED },
         );
         xr -= widths[3];
+
         p.text(
             pos2(xr - 4.0, cy),
             Align2::RIGHT_CENTER,
             r.trades.to_string(),
-            font_mono(11.0),
+            font_mono(11.5),
             MUTED,
         );
-        y += row_h;
+
+        y += ROW_H;
     }
+
+    if let Some(i) = hovered {
+        if let Some(r) = rows.get(i) {
+            let _ = resp.on_hover_ui_at_pointer(|ui| {
+                ui.label(RichText::new(&r.key).font(font_medium(12.5)).color(TEXT));
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} {}",
+                        money_signed(r.net_pnl, cur),
+                        r.trades,
+                        if r.trades == 1 { "trade" } else { "trades" }
+                    ))
+                    .font(font_mono(11.0))
+                    .color(pnl_color(r.net_pnl)),
+                );
+            });
+        }
+    }
+}
+
+// ---------- Risk ----------
+
+fn risk_tab(ui: &mut Ui, app: &App, cur: &str, avail: f32) {
+    let s = &app.summary;
+    let buckets = r_histogram(&app.filtered);
+    let has_r = buckets.iter().any(|b| b.count > 0);
+
+    let mut largest_win: Option<f64> = None;
+    let mut largest_loss: Option<f64> = None;
+    for t in &app.filtered {
+        if t.pnl > 0.005 {
+            largest_win = Some(largest_win.map_or(t.pnl, |v| v.max(t.pnl)));
+        } else if t.pnl < -0.005 {
+            largest_loss = Some(largest_loss.map_or(t.pnl, |v| v.min(t.pnl)));
+        }
+    }
+
+    let draw = |ui: &mut Ui| {
+        section_title(ui, "R-multiple distribution");
+        helper_text(ui, "Trade count per R bucket; hover a bar for net P&L");
+        ui.add_space(SP8);
+        if has_r {
+            charts::r_histogram(ui, &buckets, cur);
+        } else {
+            chart_empty(ui, 300.0, "No trades with an R multiple in this period");
+        }
+    };
+
+    let stats = |ui: &mut Ui| {
+        section_title(ui, "Win / loss stats");
+        helper_text(ui, "Closed trades in this period");
+        ui.add_space(SP12);
+        stat_line(ui, "Avg win", &s.avg_win.map(|v| money(v, cur)).unwrap_or_else(|| "—".into()), GREEN);
+        stat_line(ui, "Avg loss", &s.avg_loss.map(|v| money(v, cur)).unwrap_or_else(|| "—".into()), RED);
+        stat_line(ui, "Payoff ratio", &s.payoff.map(|v| format!("{:.2}×", v)).unwrap_or_else(|| "—".into()), TEXT);
+        stat_line(
+            ui,
+            "Largest win",
+            &largest_win.map(|v| money_signed(v, cur)).unwrap_or_else(|| "—".into()),
+            if largest_win.is_some() { GREEN } else { MUTED },
+        );
+        stat_line(
+            ui,
+            "Largest loss",
+            &largest_loss.map(|v| money_signed(v, cur)).unwrap_or_else(|| "—".into()),
+            if largest_loss.is_some() { RED } else { MUTED },
+        );
+        stat_line(
+            ui,
+            "Expectancy",
+            &s.expectancy.map(|v| money_signed(v, cur)).unwrap_or_else(|| "—".into()),
+            pnl_color(s.expectancy.unwrap_or(0.0)),
+        );
+        stat_line(
+            ui,
+            "Avg R",
+            &s.avg_r.map(r_mult).unwrap_or_else(|| "—".into()),
+            pnl_color(s.avg_r.unwrap_or(0.0)),
+        );
+        stat_line(
+            ui,
+            "Max drawdown",
+            &money_signed(-s.max_dd, cur),
+            if s.max_dd > 0.0001 { RED } else { MUTED },
+        );
+        stat_line(
+            ui,
+            "Max drawdown %",
+            &s.max_dd_pct.map(pct).unwrap_or_else(|| "—".into()),
+            MUTED,
+        );
+        stat_line(
+            ui,
+            "Costs (commission + swap)",
+            &money_signed(s.total_commission + s.total_swap, cur),
+            MUTED,
+        );
+    };
+
+    const RISK_ROW_H: f32 = 392.0;
+    if avail >= NARROW_BREAK {
+        let w = ((avail - GAP) / 2.0).floor();
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            ui.horizontal_top(|ui| {
+                card_col_h(ui, w, RISK_ROW_H, |ui| draw(ui));
+                card_col_h(ui, w, RISK_ROW_H, |ui| stats(ui));
+            });
+        });
+    } else {
+        card_col(ui, avail, |ui| draw(ui));
+        ui.add_space(GAP);
+        card_col(ui, avail, |ui| stats(ui));
+    }
+    ui.add_space(GAP);
+
+    let streak = if s.current_streak > 0 {
+        (format!("{} wins", s.current_streak), GREEN)
+    } else if s.current_streak < 0 {
+        (format!("{} losses", -s.current_streak), RED)
+    } else {
+        ("—".into(), MUTED)
+    };
+    let best_streak = if s.best_win_streak > 0 {
+        (format!("{} in a row", s.best_win_streak), GREEN)
+    } else {
+        ("—".into(), MUTED)
+    };
+    let worst_streak = if s.worst_loss_streak > 0 {
+        (format!("{} in a row", s.worst_loss_streak), RED)
+    } else {
+        ("—".into(), MUTED)
+    };
+    let best_day = s
+        .best_day
+        .as_ref()
+        .map(|d| (format!("{} · {}", short_date(&d.date), money_signed(d.pnl, cur)), pnl_color(d.pnl)))
+        .unwrap_or_else(|| ("—".into(), MUTED));
+    let worst_day = s
+        .worst_day
+        .as_ref()
+        .map(|d| (format!("{} · {}", short_date(&d.date), money_signed(d.pnl, cur)), pnl_color(d.pnl)))
+        .unwrap_or_else(|| ("—".into(), MUTED));
+
+    let items: Vec<(&str, String, Color32)> = vec![
+        ("Current streak", streak.0, streak.1),
+        ("Best win streak", best_streak.0, best_streak.1),
+        ("Worst loss streak", worst_streak.0, worst_streak.1),
+        ("Trading days", s.trading_days.to_string(), TEXT),
+        ("Winning days", s.winning_days.to_string(), GREEN),
+        ("Losing days", s.losing_days.to_string(), RED),
+        ("Day win rate", s.day_win_rate.map(pct).unwrap_or_else(|| "—".into()), TEXT),
+        ("Avg hold time", s.avg_hold_secs.map(|v| duration(v as i64)).unwrap_or_else(|| "—".into()), TEXT),
+        ("Best day", best_day.0, best_day.1),
+        ("Worst day", worst_day.0, worst_day.1),
+        ("Total volume", format!("{:.2} lots", s.total_volume), MUTED),
+        (
+            "Total trades",
+            format!("{} ({}W / {}L / {}BE)", s.total_trades, s.wins, s.losses, s.breakeven),
+            TEXT,
+        ),
+    ];
+
+    card_col(ui, avail, |ui| {
+        section_title(ui, "Streaks & consistency");
+        ui.add_space(SP12);
+        let inner_w = ui.available_width();
+        let cols = if inner_w >= 560.0 { 2 } else { 1 };
+        stat_grid(ui, &items, cols);
+    });
 }

@@ -13,7 +13,7 @@ Repo: `~/Development/traderlog` (single crate `traderlog`).
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
 cd ~/Development/traderlog
-cargo test                 # 30+ unit tests: metrics, ingest, db, demo, csv
+cargo test                 # unit tests: metrics, ingest, db, demo, mt5 parsers
 cargo check
 cargo build --release      # target/release/traderlog
 ./run.sh                   # cargo run --release
@@ -28,31 +28,57 @@ Ulfat's OK.
 
 | File | Responsibility |
 | :--- | :--- |
-| `src/model.rs` | Plain types: `Side`, `ResultKind`, `Trade`, `Account`, `JournalEntry`, `Filter`, `Period`, `Summary`, `DayPnl`, `EquityPoint`, `CalendarDay`, `BreakdownRow`, `HistBucket`, `Dim`. All `Serialize/Deserialize`. |
+| `src/model.rs` | Plain types: `Side`, `ResultKind`, `Trade` (incl. `source` tag), `Account` (incl. `login`, `server`), `SyncEvent`, `SyncFile`, `JournalEntry`, `Filter`, `Period` (`Today`/`Week`/`Month`/`Quarter`/`Year`/`All`; `Period::ALL` = `[Week, Month, Quarter, Year, All]`, labels `1W/1M/3M/1Y/All`, `title()`, `days()`), `Summary`, `DayPnl`, `EquityPoint`, `CalendarDay`, `BreakdownRow`, `HistBucket`, `Dim`. All `Serialize/Deserialize`; UI-only structs use `#[serde(skip)]`/`Default`. |
 | `src/metrics.rs` | Pure functions: `compute`, `equity_curve`, `daily_pnl`, `breakdown`, `r_histogram`, `session_for_utc_hour`, `duration_bucket`, `Dim::key`, `local_dt/local_date_str/local_hour/local_weekday`, `day_start_local_ms`, `Period::from_ms`, `r_multiple`, `now_ms`, `round_to`, `WEEKDAYS`. No I/O. |
-| `src/db.rs` | SQLite schema (`SCHEMA`, `user_version = 1`), `data_dir()`, `default_db_path()`, `Db` wrapper: accounts, trades load/upsert, `save_meta`, journal load/save, settings kv, `update_account_balance`, `wipe_all`. Honors `TRADERLOG_DB`. |
+| `src/db.rs` | SQLite schema (`SCHEMA` + `MIGRATE_V1_V2`, `user_version = 2`), `data_dir()`, `default_db_path()`, `Db` wrapper: account CRUD (`insert/update/delete_account`, `account_trade_counts`), deal store (`insert_deals` dedupes by ticket, `load_deals`), trades load/upsert, `trade_id_for_position`, `delete_trade`, `save_meta`, journal (`delete_journal`), settings kv (+ `peek_setting(path, key)` read-only lookup for window restore), sync log/file tables, `wipe_all`. Honors `TRADERLOG_DB`. Schema unchanged (no new columns/tables). |
 | `src/ingest.rs` | MT5 `Deal` struct, `pip_size`, `build_trades(&[Deal], account_id)` (in/out, partial closes, inout reversal), `trades_csv(&[Trade])` RFC4180 export. |
+| `src/mt5.rs` | Pure local sync layer: `SourceFormat`, `ParsedImport`, `decode_text` (UTF-8/UTF-16/BOM), delimiter detection + quote-aware CSV, `parse_content`/`parse_file` for MT5 HTML statements, deals CSV, EA spool CSV (`time_utc`, never shifted), generic positions CSV (MT4/MT5), TraderLog CSV round-trip, JSONL/JSON spools; FIFO pairing when no position id; `apply_import(&Db, account_id, &parsed)`; folder helpers `scan_sync_dir` (root + one subfolder level, so pointing at `Common/Files` finds `TraderLog/deals_<login>.csv`), `file_fingerprint`, `detect_mt5_dirs` (Wine/Bottles prefixes → `Common/Files`), `recent_import_files`, `default_sync_dir_for`, `EA_SOURCE = include_str!("../assets/mq5/TraderLogSync.mq5")`. No SQL, no network. |
 | `src/demo.rs` | Deterministic `generate_demo(now_ms, tz_offset_mins) -> (Account, Vec<Trade>, Vec<JournalEntry>)`, xorshift `Rng`, constants `SETUPS/EMOTIONS/TAGS/MOODS/CHECKLIST`, `INITIAL_BALANCE = 10_000`, `RISK_PER_TRADE = 100`. Position ids `demo-NNNN`. |
-| `src/theme.rs` | Palette consts, `setup(ctx)` Visuals, `chip`, `card_frame`, `kpi_card`, `badge`, `hline`, `section_title`, `truncate`, `side_color`, formatting helpers (`thousands`, `money_signed`, `money`, `money_short`, `money_axis`, `pct`, `r_mult`, `price`, `duration`, `dt_short`, `dt_long`, `pnl_color`). |
-| `src/charts.rs` | Hand-painted `equity_curve`, `calendar_grid`, `breakdown_bars`, `r_histogram`. |
-| `src/app.rs` | `Page` enum, `App` state (filters, buffers, accounts, trades, summary, equity, calendar, journal), `App::new` (theme, DB, seed demo if `seeded` setting missing, load), `reload`, `recompute`, trade/journal/settings actions, sidebar + page routing. |
-| `src/views/dashboard.rs` | KPI cards, equity + performance cards, calendar + breakdown cards, recent trades; `page_header`, `period_bar`, `stat_line` shared. |
-| `src/views/trades.rs` | Filter chips (result/side/symbol/setup + search), virtualized table (`show_rows`), detail panel with journal editor. |
-| `src/views/journal.rs` | 30-day day list with P&L + entry dot; editor: mood chips, checklist, notes, Save. |
-| `src/views/reports.rs` | Breakdown tables for Symbol/Setup/Session/Weekday/Hour/Duration/Side/Tag, R histogram, risk & streaks. |
-| `src/views/settings.rs` | Account starting balance, timezone offset + presets, Save, DB path, CSV export, two-step reset demo, about. |
-| `src/main.rs` | Help/version flags, `NativeOptions` (1440x900, min 1080x680, window icon from `assets/icons/traderlog-128.rgba` via `with_icon`), `run_native` → `app::App`. |
+| `src/theme.rs` | "Graphite" design system: tokens `BG #0D0E11`, `SIDEBAR #101114`, `SURFACE #15171B`, `SURFACE_2 #1B1E23`, `SURFACE_3 #23272E`, `FIELD #0F1114`, `BORDER #24282F`, `BORDER_HI #363C46`, `TEXT #E8EAEE`, `MUTED #989FAA`, `FAINT #7A818C`, `ACCENT #5C8DF0`, `ACCENT_SOLID #2F63C9`, `ACCENT_DIM #1C2842`, `ACCENT_2 #74A0F5`, `GREEN #3EBB8A`, `RED #E26464`, `YELLOW #D6A452`, `PURPLE #968AD6`; radii `R_CARD=10`/`R_CTRL=6`/`R_PILL=99`, `PAD=16`; type scale 11/12/13/15/20/28-32 via `font_regular/medium/bold/mono`; spacing `SP4..SP32` (4/8/12/16/24/32). `setup(ctx)` visuals, `set_reduce_motion`/`anim_bool` (120-180ms ease-out, snaps when reduce-motion on), `Icon` enum + `icon()` 16px stroke icons. Flat frames `card_frame`/`card_col`/`card_col_h`, `modal` (65% scrim, radius 12) + `confirm_modal(id,title,body,confirm_label,danger) -> Confirm{Confirmed,Cancelled,None}` (Esc cancels), `page_header(ui, eyebrow, title, subtitle, right)` (eyebrow 11 uppercase + 20px title + one-line helper + right actions, max ONE primary), `eyebrow`, `section_title`, `hline`, buttons (`primary_button`/`primary_button_full`/`primary_button_sized`, `soft_button*`, `danger_button*`, `ghost_button`, `icon_button`, `chevron_button`, `close_button`, `kbd`), `chip`, `segmented`, `text_field`, `text_area`, `password_field`/`password_field_toggle`, `checkbox`, `star_rating`, `select_row`, `field_label`, `helper_text`, `empty_state`, `stat_line`, `badge`, `status_pill`, `pill`/`pill_at`, formatting helpers (`thousands`, `money_signed`, `money`, `money_short`, `money_axis`, `pct`, `r_mult`, `price`, `price2`, `volume`, `duration`, `dt_short`, `dt_long`, `rel_time`, `tz_label`, `initials`, `currency_symbol`, `pnl_color`, `side_color`, `with_alpha`, `blend`, `fit_size`/`fit_text`). No glow, no drop shadows, no gradients; one accent; green/red only for P&L/win-loss/direction/status. |
+| `src/charts.rs` | Hand-painted flat charts: `equity_curve` (2px line, subtle area fade, crosshair tooltip), `calendar_grid` (heat cells, today ring), `breakdown_bars`, `r_histogram`, `daily_pnl_bars`. No halo/glow strokes. |
+| `src/mt5_live.rs` | Pure-Rust live MT5 WebTerminal client: AES-256-CBC zero-IV frame codec, login/account/history payload parsers, `LiveSession` (HELLO/login/account/history/ping/logout; read-only cmds 0/28/3/5), `resolve_server` via bundled `assets/mt5/servers.json` + `webterminals.json` and HTTPS `/terminal` discovery, `search_servers`, keyring helpers (`keyring_set/get/delete`, service `traderlog-mt5`, user `login@server`). Tests incl. ignored live test. |
+| `src/live_worker.rs` | Background live-sync thread: `LiveWorker::spawn(server, login, password, egui::Context, refresh_secs)`, `LiveMsg::{State, Snapshot}`, `LiveCmd::{SyncNow, Stop}`; connect + login + refresh, ping every 25 s, refresh default 60 s, backoff/reconnect, auth-failure park (retry on SyncNow or 5 min), wakes egui via `ctx.request_repaint()` only on messages. |
+| `src/app.rs` | `Page` enum (Dashboard/Trades/Journal/Reports/Sync(=Accounts)/Settings), `ToastKind`/`Toast`, `OnboardChoice`. `App` state: filters (`t_search/symbol/side/result/setup/t_period`) + cached `trade_rows(&mut self) -> &[usize]` / `invalidate_trades()`, buffers, accounts, trades, summary, equity, calendar, journal (`j_date`, `j_loaded_for`, `j_note/j_mood/j_checklist`, `j_dirty`, `j_saved_at_ms`; autosave 800 ms via `journal_tick(ctx)`, `flush_journal()`, `save_journal_entry()`, `clear_journal_entry()`), onboarding (`onboard_open/step/choice/error`, `onboard_currency/tz/balance/risk`, `open_onboarding`, `skip_onboarding`, `finish_onboarding`, `onboard_back`, `onboard_skip_connect`, `onboard_continue`, `onboard_apply_setup`, `seed_demo_data`), toasts (`toast`/`toast_info`/`toast_error`, `render_toasts`), central confirm flags (`confirm_reset`, `confirm_delete_account`, `confirm_delete_trade`, `confirm_clear_journal`, `confirm_disconnect`; rendered by `render_modals(ctx)` with `theme::confirm_modal`; views only set flags), live worker state + connect form (`conn_*`, `conn_show_pw`), account-manager form. `App::new` (no auto demo-seed; fresh DB opens onboarding; loads `risk_pct`, `onboarded`, `reduce_motion`), `track_window(ctx)` (saves `win_w`/`win_h` when unmaximized, debounced 1 s, skipped under `TRADERLOG_SIZE`/`TRADERLOG_SHOT`), shortcut handling (F11, Ctrl+1..6, Ctrl+Enter, `/`, Esc) via `consume_key`, `journal_tick`, `render_toasts`, `render_modals`, `init_sync`, `import_file`/`sync_tick`/`poll_folder`/`save_ea_file`/`copy_ea_source`, live helpers (`restart_live`, `drain_live`, `apply_live_snapshot`, `connect_live`, `disconnect_live`, `sync_now_live`, `active_account`, `is_linked`, `live_badge`, `live_status_text`), account CRUD helpers, sidebar (groups WORKSPACE/ANALYSIS/DATA, icons, count/status badges, active SURFACE pill + 3px ACCENT bar) + compact account card + flat switcher, page routing. |
+| `src/views/dashboard.rs` | Hero (net P&L, return %, equity curve, period segmented 1W/1M/3M/1Y/All), KPI tiles, calendar heatmap + breakdowns, performance/daily P&L, recent trades, today's journal prompt, empty states; shared `page_header(app, ui, eyebrow, title)` + `period_bar` used by Reports. Chart points cached. |
+| `src/views/trades.rs` | Single-row filter toolbar (search, symbol, result, side, period; Reset ghost), cached rows from `app.trade_rows()` (call `app.invalidate_trades()` after mutating any `t_*` filter), virtualized table, detail panel (facts, setup/emotion/rating/tags/note save, delete via `app.confirm_delete_trade = Some(id)` flag). |
+| `src/views/journal.rs` | Two-pane day list + editor: date heading, autosave status (`Saved Ns ago` via `j_dirty`/`j_saved_at_ms`), template chips, mood, checklist, notes; "Save now" + `Ctrl+Enter`, "Clear entry" sets `app.confirm_clear_journal = true`. No title field (DB schema has none). |
+| `src/views/reports.rs` | Header with period + Export CSV (secondary, calls `app.export_csv()`), summary strip, section tabs (Overview / Breakdowns / Risk), breakdown tables (8 dimensions), R histogram, risk & streak stats; uses `dashboard::page_header`. |
+| `src/views/sync.rs` | Accounts page (sidebar label "Accounts"): active account card (balance, status pill via `app.live_badge()`, last sync, Sync now / Change password / Disconnect setting `app.confirm_disconnect`), shared connect form (`views::connect::connect_form`) + `live_progress`, collapsible "Advanced · manual import & folder sync" (folder, import, EA, activity cards). |
+| `src/views/connect.rs` | Shared MT5 connect form: server live-search dropdown (`mt5_live::search_servers`), account number, password show/hide (`conn_show_pw`), optional name, remember checkbox, helper/error line, Connect/Cancel; returns `ConnectOutcome{submitted, cancelled}`. Used by Accounts and onboarding step 1. |
+| `src/views/onboarding.rs` | 4-step first-run wizard in a modal (65% scrim, 504px card, progress indicator): 0 choice (Connect MT5 / Explore demo / Blank), 1 connect form (skip → step 2), 2 quick setup (currency, timezone, starting balance, risk %), 3 "You're set." summary. Enter next / Esc skip handled in `App::ui`. |
+| `src/views/settings.rs` | Grouped sections: General (timezone, starting balance, risk per trade, Save changes, onboarding replay, accounts manager + inline add/edit form, delete via `app.confirm_delete_account`), Live sync (status, Open Accounts, Disconnect flag), Manual import (Export CSV, Reset demo via `app.confirm_reset`), Appearance (reduce motion), About (version, MIT, data folder). |
+| `src/main.rs` | Help/version flags, `NativeOptions`: maximized by default (`with_maximized(true)` unless `TRADERLOG_SIZE`/`TRADERLOG_SHOT`, which open windowed for QA), restores windowed size from `win_w`/`win_h` settings via `db::peek_setting` (honors `TRADERLOG_DB`) when un-maximized, `F11` toggles true fullscreen, `TRADERLOG_SIZE=WxH` override, windowed default 1440x900, min 1080x680, window icon from `assets/icons/traderlog-128.rgba` via `with_icon`; `run_native` → `app::App`. |
 | `scripts/make_icon.py` | Generates the brand icon: `assets/icons/traderlog-{16..1024}.png`, `traderlog.svg`, `traderlog-128.rgba` (Pillow + numpy, 2x supersampled). Rerun after any geometry/colour tweak. |
 | `packaging/` | `traderlog.desktop`, `io.traderlog.TraderLog.metainfo.xml`, `copyright`, `changelog.Debian` — installed by `package-deb.sh`. |
 | `package-deb.sh` | Regenerates icons, runs `build.sh`, stages `/usr` tree in `target/deb/`, writes `dist/traderlog_<ver>_<arch>.deb` with `fakeroot` + `dpkg-deb`. `/dist/` is gitignored. |
 
 ## State flow
 
-`App::new` → open DB → seed demo if first run → `reload()` (loads all trades for selected
-account, journal, symbols, setups) → `recompute()` (period-filtered trades by close_time, Summary,
-equity curve, calendar of all trades in period? -> calendar uses all account trades) .
+`App::new` → open DB → load settings (`onboarded`, `risk_pct`, `reduce_motion`) → `reload()`
+(loads trades for active account, journal, symbols, setups; invalidates trade cache) →
+`recompute()` (period-filtered trades by close_time, Summary, equity curve, calendar).
+No demo data is auto-seeded: `onboarding` (`onboarded` missing/false) opens on the next frame; the
+"Explore with demo data" choice / "Reset demo data" call `seed_demo_data()` / `reset_demo()`.
 UI edits mutate buffers; Save calls DB then `reload()`; `dirty` triggers `recompute()` next frame.
-Period chip changes set `app.dirty = true`.
+Period chip changes set `app.period` and `app.dirty = true`. Trades page reads cached
+`app.trade_rows()`; after mutating `t_search/t_symbol/t_side/t_result/t_setup/t_period` call
+`app.invalidate_trades()`. `App::ui` order each frame: `track_window`, recompute, live restart/drain,
+`sync_tick`, `journal_tick`, shortcuts, sidebar, central panel, onboarding or confirm modals, toasts,
+screenshot hook.
+
+### Settings keys (DB, UI-relevant)
+
+`onboarded` (`1` after wizard finish/skip), `risk_pct`, `win_w`, `win_h`, `reduce_motion` (`1`/`0`),
+`active_account`, `seeded`, `tz_offset_mins`, `sync_dir`, `folder_watch`, `server_tz_mins`,
+`live_balance:<id>`, `live_synced_at:<id>`, `live_initial_set:<id>`. Keyring holds passwords only.
+
+### Keyboard shortcuts
+
+`Ctrl/Cmd+1..6` pages · `/` opens Trades and focuses search · `Ctrl/Cmd+Enter` saves journal ·
+`F11` toggles fullscreen · `Esc` exits fullscreen, or closes the topmost modal / onboarding (skip) /
+trade detail. Onboarding: `Enter` next, `Esc` skip. Handled in `App::ui` with
+`ctx.input_mut(|i| i.consume_key(...))`; confirm modals handle their own Esc inside
+`theme::confirm_modal`.
 
 ## Metric conventions (do not silently change)
 
@@ -66,22 +92,42 @@ Period chip changes set `app.dirty = true`.
   then UTC getters). Sessions bucket on **UTC** entry hour: Asia 0-6, London 7-11, New York 12-20,
   After hours 21-23. Duration buckets: `< 5m, 5-15m, 15-30m, 30m-1h, 1-4h, 4h+`.
 - Calendar covers all trades of the account (not period-filtered); `calendar_map()` keys
-  `YYYY-MM-DD`. Period presets: Today (local day start), Week (7d), Month (30d), Quarter (90d), All.
-- `Period::from_ms(now, tz)` returns `Option<i64>` lower bound on close_time.
+  `YYYY-MM-DD`. Period presets: Today (local day start), Week (7d), Month (30d), Quarter (90d),
+  Year (364d), All (unbounded). `Period::from_ms(now, tz)` returns `Option<i64>` lower bound on
+  close_time (`None` for All).
 
 ## Conventions for changes
 
-- New page: add `Page` variant, sidebar entry (`nav_item` + `nav_icon`), route in `App::update`,
-  new file `views/<page>.rs` with `pub fn show(app: &mut App, ui: &mut egui::Ui)`.
+- New page: add `Page` variant, sidebar entry (`sidebar_nav`) in the right group
+  (WORKSPACE / ANALYSIS / DATA), route in `App::ui`, shortcut if it fits the 1..6 scheme, new file
+  `views/<page>.rs` with `pub fn show(app: &mut App, ui: &mut egui::Ui)` and `theme::page_header`.
+- UI rules: use only `theme::*` tokens/helpers; one accent (ACCENT) per view, green/red only for
+  P&L / win-loss / direction / status, flat 1px borders, no shadows/glow/gradients, radii 10/6/99,
+  spacing on the 4/8/12/16/24/32 scale, type scale 11/12/13/15/20/28-32, mono/tabular numerals
+  for numbers, 16px `theme::icon` icons (labels or tooltips), focus rings on custom controls,
+  motion only through `theme::anim_bool` (120-180 ms ease-out; reduce-motion snaps). Confirmations
+  for destructive actions go through the central flags on `App` (`confirm_reset`,
+  `confirm_delete_account`, `confirm_delete_trade`, `confirm_clear_journal`, `confirm_disconnect`)
+  — never draw a second confirm modal inside a view. Feedback via `app.toast(...)`.
 - New chart: paint with `Painter` in `charts.rs`; never add `egui_plot`.
 - New metric: pure fn in `metrics.rs` + unit test with fixed timestamps; add field to `Summary`
   (serde default-safe) and show it in `stat_line` / `kpi_card`.
 - New DB column: bump `PRAGMA user_version` and add migration in `Db::open`, plus round-trip test.
 - New ingest format: normalize to `Deal` or directly to `Trade`; dedupe via `upsert_trades`
   (UNIQUE account_id+position_id); test double import.
-- Next phase MT5: EA writes deals (JSON/CSV spool) or user imports MT5 HTML/CSV report →
-  `ingest::build_trades` → `Db::upsert_trades`; add Settings "Import" + "Sync folder" UI and
-  an `imported` badge. Keep all local.
+- MT5 sync: parsers + `apply_import` live in `src/mt5.rs` (pure, tested); `App` wraps them
+  in `import_file`/`sync_tick`; live MT5 lives in `src/mt5_live.rs` + `src/live_worker.rs` and
+  feeds `ParsedImport { format: SourceFormat::Live, deals }` into `apply_import`; UI is
+  `views/sync.rs` (Accounts page) + accounts manager in `views/settings.rs`.
+  New formats go through `SourceFormat` + `ParsedImport` (deals and/or direct trades) and must add
+  parser tests in `src/mt5.rs`. EA source lives in `assets/mq5/TraderLogSync.mq5`, embedded via
+  `include_str!`. No new crates / no Go / no Wine / no MT5 terminal for live sync (approved):
+  `aes`, `cbc`, `getrandom`, `tungstenite` (native-tls), `ureq` (native-tls, explicit
+  `TlsProvider::NativeTls`), `keyring` (sync-secret-service, crypto-rust), all built `--offline`.
+  Password in keyring only; never log or store it in SQLite. Extra live sync needs: `mt5_live.rs`
+  parsers (`LiveAccountInfo`, `LiveDeal` record offsets in playbook history), `LiveSession`
+  resolves the server's WebTerminal host via bundled assets; `ureq` without native-tls provider set
+  fails at runtime.
 
 ## Traps already hit
 
@@ -91,14 +137,79 @@ Period chip changes set `app.dirty = true`.
   `Margin::same(i8)`, `rect_stroke(..., StrokeKind::Inside)`, `Frame::new()`,
   `ScrollArea::id_salt`. When unsure read `~/.cargo/registry/src/*/egui-0.38.1/src/`.
 - Screenshot QA hooks in `App::new`/`App::ui`: env `TRADERLOG_PAGE=dashboard|trades|journal|
-  reports|settings`, `TRADERLOG_TRADE=1` (select latest trade), `TRADERLOG_SIZE=WxH`,
+  reports|sync|settings`, `TRADERLOG_TRADE=1` (select latest trade), `TRADERLOG_IMPORT=/path/file`
+  (import a statement on startup, current account), `TRADERLOG_ACCOUNT_FORM=new|<account_id>`
+  (open the add/edit account form), `TRADERLOG_ACCOUNT_MENU=1` (open the sidebar account switcher),
+  `TRADERLOG_SCROLL=<px>` (scroll main page area), `TRADERLOG_TOAST=1` (sample toast),
+  `TRADERLOG_CONFIRM=reset|delete_account|delete_trade|clear_journal|disconnect` (open a confirm
+  dialog),
+  `TRADERLOG_ONBOARD_STEP=0..3` + `TRADERLOG_ONBOARD_CHOICE=mt5|demo|blank` (onboarding shots),
+  `TRADERLOG_SKIP_ONBOARD=1` (force wizard open even when `onboarded=1`), `TRADERLOG_CONN_OPEN=1`
+  (open connect form), `TRADERLOG_CONN_DEMO=1` / `TRADERLOG_CONN_SERVER` / `TRADERLOG_CONN_LOGIN`
+  (prefill connect form), `TRADERLOG_SIZE=WxH`,
   `TRADERLOG_SHOT=/tmp/opencode/x.ppm` (renders 4 frames, saves PPM via `ctx.request_screenshot`,
-  closes). Convert: `ffmpeg -y -i x.ppm x.png`. Use these for the unslop-ui-quality audit; there
+  closes). Convert: `ffmpeg -y -i x.ppm x.png`. For page screenshots on a fresh temp DB, either set
+  `onboarded=1` (and `seeded=1` for data) in the temp copy or pass `TRADERLOG_SKIP_ONBOARD` only when
+  testing the wizard. Use these for the unslop-ui-quality audit; there
   are no OS screenshot tools (no gnome-screenshot/scrot/grim/xdotool) on this PC and the GNOME
   D-Bus Screenshot API is AccessDenied.
 - `chrono` `Datelike` must be imported for `.year()/.month()`.
 - Borrow checker in closures: clone the data (`let syms = app.symbols.clone();`, `let cur = app.currency.clone();`)
   before iterating inside a closure that also mutates `app`.
-- Sidebar bottom `with_layout(Layout::bottom_up(Align::LEFT))` adds items bottom-to-top — order is
-  deliberate (version, balance, account name, chips, divider, Settings).
+- Sidebar sets `item_spacing.y = 0` and uses explicit `add_space` gaps; the bottom
+  `with_layout(Layout::bottom_up(Align::LEFT))` holds version + compact 68px clickable account card
+  (flat 1px border, no shadow; switcher popup is an `egui::Area` anchored above the card).
+  Sidebar groups: WORKSPACE (Dashboard, Trades, Journal), ANALYSIS (Reports), DATA (Accounts,
+  Settings); active row = SURFACE pill + 1px BORDER + 3px ACCENT left bar; hover is animated via
+  `anim_bool`; nav never relies on egui selection state, only `self.page == Page::…` — do not
+  introduce a second `selectable_label` highlight for the same item (that caused "Trades looks
+  highlighted while another page is active").
+- egui 0.38 has no `ctx.screen_rect()` / `InputState::screen_rect()`; use `ctx.content_rect()`.
+- `theme::checkbox` mutates `&mut bool` and returns `Response` (no bool return).
+- MT5 history quirk (MetaQuotes web terminal): send read-only `CMD_INIT_TRADING` (4) before the
+  first HISTORY (5); the first HISTORY request after login is often dropped, so `history()`
+  retries once on a 1.5 s timeout. Empty history can come back as status 1 with no payload —
+  parse the payload regardless (treat as 0 deals), never fail on status alone.
+- Speed rule: never call `ctx.request_repaint_after` unconditionally from a per-frame tick. Live
+  MT5 sync is event-driven (`LiveWorker` calls `ctx.request_repaint()` only when it sends a message;
+  `drain_live` runs each frame). Folder watching is opt-in (`folder_watch` setting / `sync_auto`
+  field) and only then polls at 1.5 s; manual folder sync runs on click. Journal autosave and
+  window-size debounce only schedule a repaint while a save is pending; toasts schedule one only
+  while visible. Idle app draws no frames (worker pings every 25 s, refreshes every 60 s).
+- `init_sync` creates the default sync folder next to the DB (`default_sync_dir_for`); hidden
+  "Manual sync & import" section on Accounts page holds folder/import/EA/activity cards. Folder
+  imports skip files whose size+mtime match `sync_files`; errors are recorded once per fingerprint
+  so a bad file isn't retried in a loop. Legacy `sync_auto` setting is ignored; `folder_watch` is
+  the key.
+- Live worker lifecycle: `App::live_restart_pending` triggers `restart_live(ctx)` at the top of
+  `ui()` (boot, `switch_account`, account deleted/edited, connect). Password comes from
+  `live_passwords` (session) or keyring; missing password -> Offline + prefilled connect form.
+  `apply_live_snapshot` writes `live_balance:<id>` / `live_synced_at:<id>`, imports deals via
+  `apply_import`, sets account currency/demo/broker from the broker, and initializes
+  `initial_balance = balance - net closed P&L` once (setting `live_initial_set:<id>`).
+- Live server discovery: `resolve_server` returns the bundled verified host for known servers
+  (`webterminals.json` exact entry / broker pattern) with **no HTTPS probe** — the probe took
+  7–8 s on slow links and made connects flake. Only unknown servers get the guessed-host probe;
+  probe failures are `LiveError::Network` (worker retries) not `ServerNotFound`.
+- Fusion Markets: `webterminals.json` maps `FusionMarkets-Demo` -> `mt5-demo.fusionmarkets.com`
+  and `FusionMarkets-Live` -> `mt5-1.fusionmarkets.com` (from their MT5 WebTrader iframe; their
+  `/terminal` page confirms `__terminal_params.servers` = `FusionMarkets-Demo` / `FusionMarkets-Live`).
+  Other Fusion servers (AU / International) were not mapped yet — add after reading their
+  `/terminal` page. Their page is slow (4-7 s), so never probe known servers on connect.
+- Handshake-only probe (no credentials): `TRADERLOG_HELLO_SERVER=FusionMarkets-Demo
+  cargo test --offline hello_probe_from_env -- --ignored --nocapture` opens WSS + HELLO and
+  prints the server id. Both Fusion hosts pass (server_id 5830).
+- Screenshot hook `TRADERLOG_WAIT_LIVE=1`: in screenshot mode waits for a live snapshot from the
+  current session (deadline 28 s from first frame) before capturing; use with a temp DB and keyring-stored password
+  (`mt5_live::tests::keyring_set_from_env` ignored test reads `TRADERLOG_KEYRING_LOGIN/SERVER/PASSWORD`).
 - Money formatting: `money()` adds `-` itself; do not double-prefix negatives.
+- DB migration must be idempotent: `MIGRATE_V1_V2` adds `accounts.login`, `accounts.server`
+  and `trades.source` only via `has_column()` checks in `Db::open` (a half-migrated DB keeps
+  `user_version = 1` after manual ALTERs; never blindly `ALTER TABLE ADD COLUMN`). Set
+  `PRAGMA user_version = 2` outside the migration batch after it commits. Test reopens a DB
+  forced back to `user_version = 1`.
+- Keyring live test: `cargo test --offline mt5_live::tests::keyring_set_from_env -- --ignored`
+  reads `TRADERLOG_KEYRING_LOGIN/SERVER/PASSWORD` and stores the demo login for screenshot
+  runs; delete the entry when done (use the test or `keyring_delete`). For live screenshots use
+  a temp DB copy made with SQLite backup (not `cp`: WAL mode), set `active_account`, clear
+  `live_*:<id>` settings, and pass `TRADERLOG_WAIT_LIVE=1`.

@@ -30,7 +30,7 @@ python3 "$ROOT/scripts/make_icon.py" | tail -n 3
 
 step "2/5 release binary (build.sh)"
 mkdir -p "$ROOT/target/deb" "$ROOT/dist"
-if ! "$ROOT/build.sh" >"$BUILD_LOG" 2>&1; then
+if ! "$ROOT/build.sh" --offline >"$BUILD_LOG" 2>&1; then
   cat "$BUILD_LOG"
   echo "FAIL cargo build --release"
   exit 1

@@ -1,3 +1,20 @@
+traderlog (0.1.1) unstable; urgency=medium
+
+  * UI 10X refresh: calmer graphite theme, compact journal, cleaner trades
+    table and trade detail, shorter copy, symbolic icons with tooltips.
+  * First-run onboarding wizard: connect MT5, explore demo data, or start
+    blank; demo data is only seeded on request.
+  * Live MT5 sync with investor password, account switcher, and Advanced
+    section for manual import and folder sync.
+  * Opens maximized with the normal title bar and dock; F11 toggles true
+    fullscreen and Esc leaves it.
+  * Keyboard shortcuts: Ctrl+1..6 switch pages, / focuses trade search,
+    Ctrl+Enter saves the journal.
+  * Year period, setup filter, autosaving journal, and central confirm
+    dialogs for destructive actions.
+
+ -- Ulfat Khan <trader@local>  Wed, 30 Dec 2026 23:40:22 +0500
+
 traderlog (0.1.0) unstable; urgency=medium
 
   * Initial release: dashboard, trades, journal, reports, settings, demo data,

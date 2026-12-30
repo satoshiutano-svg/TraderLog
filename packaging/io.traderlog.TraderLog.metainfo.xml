@@ -43,6 +43,11 @@
     <binary>traderlog</binary>
   </provides>
   <releases>
+    <release version="0.1.1" date="2026-12-30">
+      <description>
+        <p>UI 10X refresh with calmer graphite theme, compact journal, cleaner trades view, first-run onboarding, live MT5 sync and keyboard shortcuts.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-30">
       <description>
         <p>First release: dashboard, trades, journal, reports, settings and demo data.</p>

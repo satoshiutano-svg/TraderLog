@@ -1,40 +1,85 @@
-//! "Midnight Terminal" design system: colours, type, painted widgets, formatting.
+//! "Calm Graphite" design system: neutral surfaces, one calm blue accent, flat 1px borders.
 //!
 //! Tokens first, widgets second, string/number formatting last. Views should only
 //! ever paint through these helpers so spacing, radii and colours stay consistent.
+//!
+//! Rules: 4/8/12/16/24/32 spacing, type scale 11 / 12 / 13 / 15 / 20 / 28-32,
+//! radii 10 cards · 6 controls · 99 pills, 1px hairline borders, no shadows/glow.
 
 use chrono::{DateTime, Utc};
 use eframe::egui;
 use egui::epaint::Shadow;
 use egui::{
-    Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Mesh, Painter, Pos2, Rect,
+    Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Painter, Pos2, Rect,
     Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-// ---------- palette: deep ink + electric azure + mint / coral ----------
-pub const BG: Color32 = Color32::from_rgb(7, 11, 18);
-pub const SIDEBAR: Color32 = Color32::from_rgb(9, 14, 23);
-pub const SURFACE: Color32 = Color32::from_rgb(15, 22, 35);
-pub const SURFACE_2: Color32 = Color32::from_rgb(20, 29, 45);
-pub const SURFACE_3: Color32 = Color32::from_rgb(27, 38, 58);
-pub const FIELD: Color32 = Color32::from_rgb(10, 15, 25);
-pub const BORDER: Color32 = Color32::from_rgb(27, 38, 56);
-pub const BORDER_HI: Color32 = Color32::from_rgb(44, 60, 88);
-pub const TEXT: Color32 = Color32::from_rgb(238, 243, 250);
-pub const MUTED: Color32 = Color32::from_rgb(141, 156, 180);
-pub const FAINT: Color32 = Color32::from_rgb(92, 108, 134);
-pub const GREEN: Color32 = Color32::from_rgb(52, 211, 153);
-pub const RED: Color32 = Color32::from_rgb(255, 96, 112);
-pub const ACCENT: Color32 = Color32::from_rgb(76, 155, 255);
-pub const ACCENT_2: Color32 = Color32::from_rgb(56, 189, 248);
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(22, 44, 78);
-pub const YELLOW: Color32 = Color32::from_rgb(245, 183, 74);
-pub const PURPLE: Color32 = Color32::from_rgb(167, 139, 250);
+// ---------- palette: neutral graphite + calm blue + green / red for P&L only ----------
+pub const BG: Color32 = Color32::from_rgb(13, 14, 17);
+pub const SIDEBAR: Color32 = Color32::from_rgb(16, 17, 20);
+pub const SURFACE: Color32 = Color32::from_rgb(21, 23, 27);
+pub const SURFACE_2: Color32 = Color32::from_rgb(27, 30, 35);
+pub const SURFACE_3: Color32 = Color32::from_rgb(35, 39, 46);
+pub const FIELD: Color32 = Color32::from_rgb(15, 17, 20);
+pub const BORDER: Color32 = Color32::from_rgb(36, 40, 47);
+pub const BORDER_HI: Color32 = Color32::from_rgb(54, 60, 70);
+pub const TEXT: Color32 = Color32::from_rgb(232, 234, 238);
+pub const MUTED: Color32 = Color32::from_rgb(152, 159, 170);
+pub const FAINT: Color32 = Color32::from_rgb(122, 129, 140);
+pub const GREEN: Color32 = Color32::from_rgb(62, 187, 138);
+pub const RED: Color32 = Color32::from_rgb(226, 100, 100);
+pub const ACCENT: Color32 = Color32::from_rgb(92, 141, 240);
+/// Deeper accent for solid fills (white text stays readable on it).
+pub const ACCENT_SOLID: Color32 = Color32::from_rgb(47, 99, 201);
+pub const ACCENT_2: Color32 = Color32::from_rgb(116, 160, 245);
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(28, 40, 66);
+pub const YELLOW: Color32 = Color32::from_rgb(214, 164, 82);
+pub const PURPLE: Color32 = Color32::from_rgb(150, 138, 214);
 
-pub const R_CARD: u8 = 16;
-pub const R_CTRL: u8 = 10;
-pub const PAD: f32 = 18.0;
+pub const R_CARD: u8 = 10;
+pub const R_CTRL: u8 = 6;
+pub const R_PILL: u8 = 99;
+pub const R_MODAL: u8 = 12;
+pub const PAD: f32 = 16.0;
+
+// spacing grid + type scale
+pub const SP4: f32 = 4.0;
+pub const SP8: f32 = 8.0;
+pub const SP12: f32 = 12.0;
+pub const SP16: f32 = 16.0;
+pub const SP24: f32 = 24.0;
+pub const SP32: f32 = 32.0;
+
+pub const T_EYEBROW: f32 = 11.0;
+pub const T_META: f32 = 12.0;
+pub const T_BODY: f32 = 13.0;
+pub const T_CARD: f32 = 15.0;
+pub const T_PAGE: f32 = 20.0;
+
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// Respect reduced motion: skip fades/slides and snap to the end state.
+pub fn set_reduce_motion(on: bool) {
+    REDUCE_MOTION.store(on, Ordering::Relaxed);
+}
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(Ordering::Relaxed)
+}
+
+/// Animated bool that snaps when reduced motion is on.
+pub fn anim_bool(ctx: &egui::Context, id: egui::Id, value: bool, secs: f32) -> f32 {
+    if reduce_motion() {
+        if value {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        ctx.animate_bool_with_time(id, value, secs)
+    }
+}
 
 pub fn with_alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
@@ -70,9 +115,22 @@ pub fn font_medium(size: f32) -> FontId {
 pub fn font_bold(size: f32) -> FontId {
     FontId::new(size, family_bold())
 }
-/// Numbers in tables, axes and KPIs — Ubuntu Mono.
+/// Numbers in tables, axes and KPIs — Ubuntu Mono (tabular numerals).
 pub fn font_mono(size: f32) -> FontId {
-    FontId::monospace(size)
+    FontId::new(size, FontFamily::Monospace)
+}
+
+/// Uppercase eyebrow text with +0.06em tracking.
+pub fn tracked(text: &str) -> String {
+    let up = text.to_uppercase();
+    let mut out = String::with_capacity(up.len() * 2);
+    for (i, ch) in up.chars().enumerate() {
+        if i > 0 && ch != ' ' {
+            out.push('\u{2009}');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 pub fn currency_symbol(code: &str) -> String {
@@ -143,26 +201,25 @@ pub fn setup(ctx: &egui::Context) {
         style.spacing.button_padding = Vec2::new(12.0, 6.0);
         style.spacing.interact_size = Vec2::new(36.0, 28.0);
         style.spacing.window_margin = Margin::same(14);
-        style.spacing.scroll = egui::style::ScrollStyle::thin();
+        style.spacing.menu_margin = Margin::same(6);
+        let mut scroll = egui::style::ScrollStyle::thin();
+        scroll.bar_width = 6.0;
+        scroll.floating = false;
+        scroll.dormant_background_opacity = 1.0;
+        scroll.dormant_handle_opacity = 0.35;
+        scroll.active_handle_opacity = 0.75;
+        scroll.interact_handle_opacity = 0.85;
+        style.spacing.scroll = scroll;
 
         let mut v = egui::Visuals::dark();
         v.panel_fill = BG;
         v.window_fill = SURFACE_2;
         v.window_stroke = Stroke::new(1.0, BORDER_HI);
-        v.window_corner_radius = CornerRadius::same(12);
-        v.menu_corner_radius = CornerRadius::same(10);
-        v.window_shadow = Shadow {
-            offset: [0, 10],
-            blur: 28,
-            spread: 0,
-            color: Color32::from_rgba_premultiplied(0, 0, 0, 90),
-        };
-        v.popup_shadow = Shadow {
-            offset: [0, 8],
-            blur: 22,
-            spread: 0,
-            color: Color32::from_rgba_premultiplied(0, 0, 0, 90),
-        };
+        v.window_corner_radius = CornerRadius::same(R_CARD);
+        v.menu_corner_radius = CornerRadius::same(R_CARD);
+        // Flat surfaces: no drop shadows, borders carry elevation.
+        v.window_shadow = Shadow::NONE;
+        v.popup_shadow = Shadow::NONE;
         v.extreme_bg_color = FIELD;
         v.faint_bg_color = SURFACE_2;
         v.override_text_color = Some(TEXT);
@@ -199,69 +256,265 @@ pub fn setup(ctx: &egui::Context) {
     });
 }
 
-// ---------- atmosphere ----------
+// ---------- icons (one 16px stroke set, 1.6px weight) ----------
 
-/// Smooth radial glow that fades to transparent at the rim (triangle fan gradient).
-/// `_layers` is kept for call-site compatibility and no longer affects smoothness.
-pub fn soft_glow(p: &Painter, center: Pos2, radius: f32, color: Color32, _layers: usize, max_alpha: u8) {
-    let n = 64usize;
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, with_alpha(color, max_alpha));
-    let edge = with_alpha(color, 0);
-    for i in 0..n {
-        let a = i as f32 / n as f32 * std::f32::consts::TAU;
-        mesh.colored_vertex(
-            center + Vec2::new(a.cos() * radius, a.sin() * radius),
-            edge,
-        );
-    }
-    for i in 0..n {
-        mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % n) as u32);
-    }
-    p.add(Shape::mesh(mesh));
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Icon {
+    Dashboard,
+    Trades,
+    Journal,
+    Reports,
+    Accounts,
+    Settings,
+    Search,
+    Plus,
+    Close,
+    Check,
+    ChevronDown,
+    ChevronLeft,
+    ChevronRight,
+    Copy,
+    Eye,
+    EyeOff,
+    Trash,
+    Edit,
+    Sync,
+    Shield,
+    Wallet,
+    Calendar,
+    Clock,
+    Warning,
+    ArrowRight,
+    Download,
+    Spark,
+    Info,
+    Refresh,
+    Filter,
 }
 
-/// Faint aurora glow behind every page (painted first, widgets go on top).
-pub fn page_backdrop(ui: &Ui) {
-    let rect = ui.max_rect();
-    let p = ui.painter_at(rect);
-    soft_glow(
-        &p,
-        Pos2::new(rect.right() - 70.0, rect.top() - 40.0),
-        480.0,
-        ACCENT,
-        16,
-        7,
-    );
-    soft_glow(
-        &p,
-        Pos2::new(rect.left() + 40.0, rect.bottom() + 40.0),
-        420.0,
-        ACCENT_2,
-        14,
-        4,
-    );
-}
-
-/// Blue-tinted radial haze for hero surfaces (call inside a card after its fill).
-pub fn card_glow(p: &Painter, rect: Rect) {
-    let clip = p.with_clip_rect(rect.intersect(p.clip_rect()));
-    soft_glow(
-        &clip,
-        Pos2::new(rect.right() - 30.0, rect.top() + 10.0),
-        360.0,
-        ACCENT,
-        16,
-        6,
-    );
-    soft_glow(
-        &clip,
-        Pos2::new(rect.left() + 30.0, rect.bottom() - 10.0),
-        300.0,
-        ACCENT_2,
-        12,
-        4,
-    );
+/// Paint a 16px stroke icon centered at `c`.
+pub fn icon(p: &Painter, c: Pos2, kind: Icon, color: Color32) {
+    let s = Stroke::new(1.6, color);
+    let seg = |a: (f32, f32), b: (f32, f32)| {
+        p.line_segment([Pos2::new(c.x + a.0, c.y + a.1), Pos2::new(c.x + b.0, c.y + b.1)], s);
+    };
+    match kind {
+        Icon::Dashboard => {
+            for (dx, dy) in [(-5.5, -5.5), (1.5, -5.5), (-5.5, 1.5), (1.5, 1.5)] {
+                let r = Rect::from_min_size(Pos2::new(c.x + dx, c.y + dy), Vec2::new(4.0, 4.0));
+                p.rect_stroke(r, CornerRadius::same(1), s, StrokeKind::Inside);
+            }
+        }
+        Icon::Trades => {
+            for dy in [-5.0, 0.0, 5.0] {
+                seg((-6.0, dy), (6.0, dy));
+            }
+            seg((-6.0, -5.0), (-6.0, -5.0));
+        }
+        Icon::Journal => {
+            let r = Rect::from_center_size(c, Vec2::new(12.0, 13.0));
+            p.rect_stroke(r, CornerRadius::same(2), s, StrokeKind::Inside);
+            seg((-3.5, -2.0), (3.5, -2.0));
+            seg((-3.5, 2.0), (3.5, 2.0));
+        }
+        Icon::Reports => {
+            seg((-5.0, 5.5), (-5.0, 1.0));
+            seg((0.0, 5.5), (0.0, -5.5));
+            seg((5.0, 5.5), (5.0, -2.0));
+        }
+        Icon::Accounts => {
+            seg((-6.0, 1.5), (-6.0, 5.5));
+            seg((-6.0, 5.5), (6.0, 5.5));
+            seg((6.0, 5.5), (6.0, 1.5));
+            seg((0.0, -6.0), (0.0, 2.0));
+            seg((-3.0, -1.0), (0.0, 2.0));
+            seg((3.0, -1.0), (0.0, 2.0));
+        }
+        Icon::Settings => {
+            seg((-6.0, -3.5), (6.0, -3.5));
+            p.circle_filled(Pos2::new(c.x - 2.0, c.y - 3.5), 2.1, color);
+            seg((-6.0, 3.5), (6.0, 3.5));
+            p.circle_filled(Pos2::new(c.x + 2.5, c.y + 3.5), 2.1, color);
+        }
+        Icon::Search => {
+            p.circle_stroke(Pos2::new(c.x - 1.5, c.y - 1.5), 4.5, s);
+            seg((2.0, 2.0), (6.0, 6.0));
+        }
+        Icon::Plus => {
+            seg((-5.5, 0.0), (5.5, 0.0));
+            seg((0.0, -5.5), (0.0, 5.5));
+        }
+        Icon::Close => {
+            seg((-4.0, -4.0), (4.0, 4.0));
+            seg((4.0, -4.0), (-4.0, 4.0));
+        }
+        Icon::Check => {
+            seg((-5.0, 0.2), (-1.4, 3.8));
+            seg((-1.4, 3.8), (5.0, -3.6));
+        }
+        Icon::ChevronDown => {
+            seg((-4.0, -1.8), (0.0, 2.2));
+            seg((0.0, 2.2), (4.0, -1.8));
+        }
+        Icon::ChevronLeft => {
+            seg((1.8, -4.0), (-2.2, 0.0));
+            seg((-2.2, 0.0), (1.8, 4.0));
+        }
+        Icon::ChevronRight => {
+            seg((-1.8, -4.0), (2.2, 0.0));
+            seg((2.2, 0.0), (-1.8, 4.0));
+        }
+        Icon::Copy => {
+            let r1 = Rect::from_min_size(Pos2::new(c.x - 5.5, c.y - 5.5), Vec2::new(8.5, 8.5));
+            p.rect_stroke(r1, CornerRadius::same(1), s, StrokeKind::Inside);
+            seg((2.0, -2.0), (5.5, -2.0));
+            seg((5.5, -2.0), (5.5, 5.5));
+            seg((5.5, 5.5), (-2.0, 5.5));
+            seg((-2.0, 5.5), (-2.0, 2.0));
+        }
+        Icon::Eye => {
+            let pts: Vec<Pos2> = (-6..=6)
+                .map(|i| {
+                    let x = i as f32 * 0.9;
+                    let y = -(2.8 - (x * x) / 13.0);
+                    Pos2::new(c.x + x, c.y + y)
+                })
+                .collect();
+            p.add(Shape::line(pts.clone(), s));
+            let low: Vec<Pos2> = pts.iter().rev().map(|q| Pos2::new(q.x, c.y + (c.y - q.y))).collect();
+            p.add(Shape::line(low, s));
+            p.circle_stroke(c, 2.0, s);
+        }
+        Icon::EyeOff => {
+            seg((-6.0, 0.0), (6.0, 0.0));
+            seg((-4.0, -4.0), (4.0, 4.0));
+            seg((-6.0, 5.5), (6.0, -5.5));
+        }
+        Icon::Trash => {
+            seg((-5.0, -3.5), (5.0, -3.5));
+            seg((-1.8, -3.5), (-1.8, -5.5));
+            seg((1.8, -3.5), (1.8, -5.5));
+            seg((-1.8, -5.5), (1.8, -5.5));
+            seg((-3.8, -3.5), (-3.2, 5.5));
+            seg((3.8, -3.5), (3.2, 5.5));
+            seg((-3.2, 5.5), (3.2, 5.5));
+        }
+        Icon::Edit => {
+            seg((-5.5, 5.5), (-4.8, 2.4));
+            seg((-4.8, 2.4), (3.6, -6.0));
+            seg((3.6, -6.0), (5.8, -3.8));
+            seg((5.8, -3.8), (-2.6, 4.8));
+            seg((-2.6, 4.8), (-5.5, 5.5));
+        }
+        Icon::Sync => {
+            let r = 5.2;
+            let a0 = -0.55f32;
+            let a1 = 2.4f32;
+            let arc = |start: f32, end: f32| -> Vec<Pos2> {
+                let n = 14;
+                (0..=n)
+                    .map(|i| {
+                        let a = start + (end - start) * i as f32 / n as f32;
+                        Pos2::new(c.x + r * a.cos(), c.y + r * a.sin())
+                    })
+                    .collect()
+            };
+            p.add(Shape::line(arc(a0, a1), s));
+            let tip = Pos2::new(c.x + r * a1.cos(), c.y + r * a1.sin());
+            p.line_segment([tip, Pos2::new(tip.x - 3.6, tip.y + 0.4)], s);
+            p.add(Shape::line(arc(a0 + std::f32::consts::PI, a1 + std::f32::consts::PI), s));
+            let tip2 = Pos2::new(c.x + r * (a1 + std::f32::consts::PI).cos(), c.y + r * (a1 + std::f32::consts::PI).sin());
+            p.line_segment([tip2, Pos2::new(tip2.x + 3.6, tip2.y - 0.4)], s);
+        }
+        Icon::Shield => {
+            let pts = vec![
+                Pos2::new(c.x, c.y - 6.5),
+                Pos2::new(c.x + 5.0, c.y - 4.2),
+                Pos2::new(c.x + 5.0, c.y + 1.0),
+                Pos2::new(c.x, c.y + 6.2),
+                Pos2::new(c.x - 5.0, c.y + 1.0),
+                Pos2::new(c.x - 5.0, c.y - 4.2),
+                Pos2::new(c.x, c.y - 6.5),
+            ];
+            p.add(Shape::line(pts, s));
+        }
+        Icon::Wallet => {
+            let r = Rect::from_center_size(c, Vec2::new(13.0, 10.0));
+            p.rect_stroke(r, CornerRadius::same(2), s, StrokeKind::Inside);
+            seg((1.5, -1.2), (6.5, -1.2));
+            p.circle_filled(Pos2::new(c.x + 4.3, c.y), 1.1, color);
+        }
+        Icon::Calendar => {
+            let r = Rect::from_center_size(Pos2::new(c.x, c.y + 0.8), Vec2::new(12.0, 11.0));
+            p.rect_stroke(r, CornerRadius::same(2), s, StrokeKind::Inside);
+            seg((-4.5, -5.8), (-4.5, -3.4));
+            seg((4.5, -5.8), (4.5, -3.4));
+            seg((-6.0, -1.8), (6.0, -1.8));
+        }
+        Icon::Clock => {
+            p.circle_stroke(c, 5.8, s);
+            seg((0.0, -3.6), (0.0, 0.2));
+            seg((0.0, 0.2), (2.8, 1.6));
+        }
+        Icon::Warning => {
+            let pts = vec![
+                Pos2::new(c.x, c.y - 6.0),
+                Pos2::new(c.x + 6.0, c.y + 5.2),
+                Pos2::new(c.x - 6.0, c.y + 5.2),
+                Pos2::new(c.x, c.y - 6.0),
+            ];
+            p.add(Shape::line(pts, s));
+            seg((0.0, -2.0), (0.0, 1.6));
+            p.circle_filled(Pos2::new(c.x, c.y + 3.4), 0.85, color);
+        }
+        Icon::ArrowRight => {
+            seg((-5.5, 0.0), (5.5, 0.0));
+            seg((1.5, -4.0), (5.5, 0.0));
+            seg((5.5, 0.0), (1.5, 4.0));
+        }
+        Icon::Download => {
+            seg((0.0, -5.5), (0.0, 2.0));
+            seg((-3.0, -1.0), (0.0, 2.0));
+            seg((3.0, -1.0), (0.0, 2.0));
+            seg((-5.5, 4.6), (5.5, 4.6));
+        }
+        Icon::Spark => {
+            seg((0.0, -6.0), (0.0, 6.0));
+            seg((-6.0, 0.0), (6.0, 0.0));
+            seg((-3.6, -3.6), (3.6, 3.6));
+            seg((3.6, -3.6), (-3.6, 3.6));
+        }
+        Icon::Info => {
+            p.circle_stroke(c, 5.8, s);
+            seg((0.0, -3.4), (0.0, -2.6));
+            seg((0.0, -0.8), (0.0, 3.4));
+        }
+        Icon::Refresh => {
+            let r = 5.0;
+            let arc = |a0: f32, a1: f32| -> Vec<Pos2> {
+                (0..=12)
+                    .map(|i| {
+                        let a = a0 + (a1 - a0) * i as f32 / 12.0;
+                        Pos2::new(c.x + r * a.cos(), c.y + r * a.sin())
+                    })
+                    .collect()
+            };
+            p.add(Shape::line(arc(-0.4, 3.6), s));
+            p.add(Shape::line(arc(3.6 - 0.4 + std::f32::consts::PI, 3.6 + std::f32::consts::PI), s));
+            let tip = Pos2::new(c.x + r * (-0.4f32).cos(), c.y + r * (-0.4f32).sin());
+            p.line_segment([tip, Pos2::new(tip.x - 3.0, tip.y + 2.2)], s);
+            let tip2 = Pos2::new(c.x + r * (3.6f32 - 0.4 + std::f32::consts::PI).cos(), c.y + r * (3.6f32 - 0.4 + std::f32::consts::PI).sin());
+            p.line_segment([tip2, Pos2::new(tip2.x + 3.0, tip2.y - 2.2)], s);
+        }
+        Icon::Filter => {
+            seg((-6.0, -4.5), (6.0, -4.5));
+            seg((6.0, -4.5), (1.6, 0.6));
+            seg((1.6, 0.6), (1.6, 5.2));
+            seg((1.6, 5.2), (-1.6, 3.8));
+            seg((-1.6, 3.8), (-1.6, 0.6));
+            seg((-1.6, 0.6), (-6.0, -4.5));
+        }
+    }
 }
 
 // ---------- surfaces ----------
@@ -272,12 +525,6 @@ pub fn card_frame() -> Frame {
         .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(CornerRadius::same(R_CARD))
         .inner_margin(Margin::same(PAD as i8))
-        .shadow(Shadow {
-            offset: [0, 8],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_rgba_premultiplied(0, 0, 0, 56),
-        })
 }
 
 /// Card panel whose outer width is exactly `width`.
@@ -311,6 +558,65 @@ pub fn card_col_h<R>(ui: &mut Ui, width: f32, height: f32, add: impl FnOnce(&mut
             .inner
         })
         .inner
+}
+
+/// Flat modal styled per the design system: 65% BG scrim, 1px border, radius 12.
+pub fn modal(id: &str) -> egui::Modal {
+    egui::Modal::new(egui::Id::unique(id))
+        .backdrop_color(with_alpha(BG, 166))
+        .frame(
+            Frame::new()
+                .fill(SURFACE_2)
+                .stroke(Stroke::new(1.0, BORDER_HI))
+                .corner_radius(CornerRadius::same(R_MODAL))
+                .inner_margin(Margin::same(24)),
+        )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Confirm {
+    None,
+    Confirmed,
+    Cancelled,
+}
+
+/// Shared confirm dialog. Esc cancels; the buttons confirm or cancel.
+pub fn confirm_modal(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    body: &str,
+    confirm_label: &str,
+    destructive: bool,
+) -> Confirm {
+    let mut out = Confirm::None;
+    modal(id).show(ctx, |ui| {
+        ui.set_width(408.0);
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.label(RichText::new(title).font(font_medium(17.0)).color(TEXT));
+        ui.add(egui::Label::new(RichText::new(body).font(font_regular(13.0)).color(MUTED)).wrap());
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let confirm = if destructive {
+                    danger_button_sized(ui, confirm_label, 150.0, 34.0, true)
+                } else {
+                    primary_button_sized(ui, confirm_label, 130.0, 34.0, true)
+                };
+                if confirm.clicked() {
+                    out = Confirm::Confirmed;
+                }
+                if soft_button(ui, "Cancel", MUTED).clicked() {
+                    out = Confirm::Cancelled;
+                }
+            });
+        });
+    });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        out = Confirm::Cancelled;
+    }
+    out
 }
 
 // ---------- text fitting ----------
@@ -358,27 +664,36 @@ pub fn fit_text(p: &Painter, text: &str, font: FontId, max_w: f32) -> String {
 
 // ---------- labels ----------
 
-/// Tiny uppercase section label.
+/// Small uppercase eyebrow label with +0.06em tracking.
 pub fn eyebrow(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).font(font_medium(10.0)).color(FAINT));
+    ui.label(RichText::new(tracked(text)).font(font_medium(T_EYEBROW)).color(FAINT));
 }
 
-/// Card / section title.
+/// Card / section title (15px).
 pub fn section_title(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(font_medium(14.5)).color(TEXT));
+    ui.label(RichText::new(text).font(font_medium(T_CARD)).color(TEXT));
 }
 
-/// Standard page header: eyebrow + title on the left, custom controls on the right.
-pub fn page_header(ui: &mut Ui, eyebrow_text: &str, title: &str, right: impl FnOnce(&mut Ui)) {
+/// Standard page header: eyebrow + 20px title + one-line helper, actions on the right.
+pub fn page_header(
+    ui: &mut Ui,
+    eyebrow_text: &str,
+    title: &str,
+    subtitle: &str,
+    right: impl FnOnce(&mut Ui),
+) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(
-                RichText::new(eyebrow_text.to_uppercase())
-                    .font(font_medium(10.0))
-                    .color(ACCENT),
+                RichText::new(tracked(eyebrow_text))
+                    .font(font_medium(T_EYEBROW))
+                    .color(FAINT),
             );
-            ui.label(RichText::new(title).font(font_medium(25.0)).color(TEXT));
+            ui.label(RichText::new(title).font(font_medium(T_PAGE)).color(TEXT));
+            if !subtitle.is_empty() {
+                ui.label(RichText::new(subtitle).font(font_regular(T_META)).color(MUTED));
+            }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             right(ui);
@@ -388,15 +703,32 @@ pub fn page_header(ui: &mut Ui, eyebrow_text: &str, title: &str, right: impl FnO
 
 pub fn hline(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(0), with_alpha(BORDER, 180));
+    ui.painter().rect_filled(rect, CornerRadius::same(0), BORDER);
 }
 
 // ---------- buttons & inputs ----------
 
 /// Lay text out with a placeholder colour so callers can recolour on paint via the
 /// `fallback_color` argument of `Painter::galley`.
-fn text_galley(ui: &Ui, text: &str, font: FontId, _color: Color32) -> std::sync::Arc<egui::Galley> {
+fn text_galley(ui: &Ui, text: &str, font: FontId, _color: Color32) -> Arc<egui::Galley> {
     ui.painter().layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER)
+}
+
+fn focus_ring(p: &Painter, rect: Rect, radius: CornerRadius) {
+    p.rect_stroke(
+        rect.expand(1.5),
+        radius,
+        Stroke::new(2.0, with_alpha(ACCENT, 118)),
+        StrokeKind::Outside,
+    );
+}
+
+#[derive(Clone, Copy)]
+enum BtnKind {
+    Primary,
+    Soft(Color32),
+    Danger,
+    Ghost,
 }
 
 fn paint_button(
@@ -405,186 +737,201 @@ fn paint_button(
     kind: BtnKind,
     width: Option<f32>,
     height: f32,
+    enabled: bool,
 ) -> Response {
-    let font = font_medium(if height >= 34.0 { 13.0 } else { 12.5 });
-    let galley = text_galley(ui, text, font, TEXT);
-    let w = width.unwrap_or((galley.size().x + 30.0).max(72.0));
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.12);
-    let down = resp.is_pointer_button_down_on();
+    let fs = if height >= 34.0 { 13.0 } else if height <= 28.0 { 12.0 } else { 12.5 };
+    let galley = text_galley(ui, text, font_medium(fs), TEXT);
+    let w = width.unwrap_or((galley.size().x + 28.0).max(72.0));
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(w, height),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    let hover = if enabled {
+        anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.12)
+    } else {
+        0.0
+    };
+    let down = enabled && resp.is_pointer_button_down_on();
     let p = ui.painter_at(rect);
     let radius = CornerRadius::same(R_CTRL);
+    let fade = |c: Color32| -> Color32 { if enabled { c } else { with_alpha(c, 110) } };
     match kind {
         BtnKind::Primary => {
-            let base = blend(ACCENT, Color32::WHITE, 0.12 * hover);
-            let fill = if down { blend(base, Color32::WHITE, 0.10) } else { base };
-            p.rect_filled(rect.translate(Vec2::new(0.0, 0.0)), radius, fill);
-            if hover > 0.01 {
-                let glow = with_alpha(ACCENT, (34.0 * hover) as u8);
-                p.rect_filled(rect.expand(2.0), CornerRadius::same(R_CTRL + 2), glow);
-                p.rect_filled(rect, radius, fill);
-            }
+            let base = blend(ACCENT_SOLID, Color32::WHITE, if enabled { 0.05 + 0.07 * hover } else { 0.0 });
+            let fill = if down { blend(base, Color32::BLACK, 0.14) } else { base };
+            p.rect_filled(rect, radius, fade(fill));
             p.rect_stroke(
                 rect,
                 radius,
-                Stroke::new(1.0, blend(ACCENT, Color32::WHITE, 0.38)),
+                Stroke::new(1.0, fade(blend(ACCENT_SOLID, Color32::WHITE, 0.16 + 0.10 * hover))),
                 StrokeKind::Inside,
             );
+            let g = text_galley(ui, text, font_medium(fs), TEXT);
             p.galley(
-                Pos2::new(
-                    rect.center().x - galley.size().x / 2.0,
-                    rect.center().y - galley.size().y / 2.0,
-                ),
-                galley,
-                BG,
+                Pos2::new(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0),
+                g,
+                if enabled { Color32::from_rgb(244, 246, 250) } else { with_alpha(TEXT, 120) },
             );
         }
         BtnKind::Soft(color) => {
-            let fill = blend(SURFACE_2, color, 0.07 + 0.10 * hover);
+            let fill = if enabled {
+                blend(SURFACE_2, SURFACE_3, hover)
+            } else {
+                SURFACE_2
+            };
             p.rect_filled(rect, radius, fill);
             p.rect_stroke(
                 rect,
                 radius,
-                Stroke::new(1.0, blend(BORDER, color, 0.28 + 0.45 * hover)),
+                Stroke::new(1.0, if enabled { blend(BORDER, BORDER_HI, hover) } else { BORDER }),
                 StrokeKind::Inside,
             );
-            let col = blend(color, Color32::WHITE, 0.15 * hover);
-            let g = text_galley(ui, text, font_medium(if height >= 34.0 { 13.0 } else { 12.0 }), col);
+            let col = fade(if enabled { blend(color, Color32::WHITE, 0.12 * hover) } else { color });
+            let g = text_galley(ui, text, font_medium(fs), col);
             p.galley(
-                Pos2::new(
-                    rect.center().x - g.size().x / 2.0,
-                    rect.center().y - g.size().y / 2.0,
-                ),
+                Pos2::new(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0),
                 g,
                 col,
             );
         }
         BtnKind::Danger => {
-            let base = blend(RED, Color32::BLACK, 0.08 * hover);
-            let fill = if down { blend(base, Color32::BLACK, 0.15) } else { base };
-            p.rect_filled(rect, radius, fill);
+            let base = blend(RED, Color32::WHITE, if enabled { 0.04 + 0.08 * hover } else { 0.0 });
+            let fill = if down { blend(base, Color32::BLACK, 0.14) } else { base };
+            p.rect_filled(rect, radius, fade(fill));
+            p.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, fade(blend(RED, Color32::WHITE, 0.14))),
+                StrokeKind::Inside,
+            );
+            let g = text_galley(ui, text, font_medium(fs), TEXT);
+            let col = if enabled { Color32::from_rgb(26, 10, 10) } else { with_alpha(Color32::from_rgb(26, 10, 10), 140) };
             p.galley(
-                Pos2::new(
-                    rect.center().x - galley.size().x / 2.0,
-                    rect.center().y - galley.size().y / 2.0,
-                ),
-                galley,
-                Color32::from_rgb(20, 8, 10),
+                Pos2::new(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0),
+                g,
+                col,
             );
         }
         BtnKind::Ghost => {
-            if hover > 0.01 {
-                p.rect_filled(rect, radius, blend(SURFACE, SURFACE_3, hover));
+            if hover > 0.01 && enabled {
+                p.rect_filled(rect, radius, blend(SURFACE, SURFACE_2, hover));
             }
-            let col = blend(MUTED, TEXT, hover);
-            let g = text_galley(ui, text, font_medium(12.5), col);
+            let col = if enabled { blend(MUTED, TEXT, hover) } else { with_alpha(MUTED, 110) };
+            let g = text_galley(ui, text, font_medium(fs), col);
             p.galley(
-                Pos2::new(
-                    rect.center().x - g.size().x / 2.0,
-                    rect.center().y - g.size().y / 2.0,
-                ),
+                Pos2::new(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0),
                 g,
                 col,
             );
         }
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if enabled && resp.has_focus() {
+        focus_ring(&p, rect, radius);
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
-enum BtnKind {
-    Primary,
-    Soft(Color32),
-    Danger,
-    Ghost,
-}
-
-/// Solid accent button.
+/// Solid accent button (34px).
 pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
-    paint_button(ui, text, BtnKind::Primary, None, 34.0)
+    paint_button(ui, text, BtnKind::Primary, None, 34.0, true)
 }
 
-/// Subtle tinted outlined button.
+/// Fixed-width primary button (modals, forms).
+pub fn primary_button_sized(ui: &mut Ui, text: &str, width: f32, height: f32, enabled: bool) -> Response {
+    paint_button(ui, text, BtnKind::Primary, Some(width), height, enabled)
+}
+
+/// Subtle tinted outlined button (30px).
 pub fn soft_button(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    paint_button(ui, text, BtnKind::Soft(color), None, 30.0)
+    paint_button(ui, text, BtnKind::Soft(color), None, 30.0, true)
 }
 
-/// Compact tinted button for inline actions.
+pub fn soft_button_sized(ui: &mut Ui, text: &str, color: Color32, width: f32, height: f32, enabled: bool) -> Response {
+    paint_button(ui, text, BtnKind::Soft(color), Some(width), height, enabled)
+}
+
+/// Compact tinted button for inline actions (28px).
 pub fn small_button(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    paint_button(ui, text, BtnKind::Soft(color), None, 28.0)
+    paint_button(ui, text, BtnKind::Soft(color), None, 28.0, true)
 }
 
-/// Solid red destructive button.
+/// Solid red destructive button (32px).
 pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
-    paint_button(ui, text, BtnKind::Danger, None, 32.0)
+    paint_button(ui, text, BtnKind::Danger, None, 32.0, true)
+}
+
+pub fn danger_button_sized(ui: &mut Ui, text: &str, width: f32, height: f32, enabled: bool) -> Response {
+    paint_button(ui, text, BtnKind::Danger, Some(width), height, enabled)
 }
 
 /// Text-only quiet button.
-#[allow(dead_code)]
 pub fn ghost_button(ui: &mut Ui, text: &str) -> Response {
-    paint_button(ui, text, BtnKind::Ghost, None, 28.0)
+    paint_button(ui, text, BtnKind::Ghost, None, 28.0, true)
 }
 
-/// Pill-shaped toggle chip.
+/// Flat toggle chip for filters.
 pub fn chip(ui: &mut Ui, text: &str, selected: bool, accent: Color32) -> Response {
-    let font = font_medium(11.5);
+    let font = font_medium(12.0);
     let galley = text_galley(ui, text, font, TEXT);
-    let w = (galley.size().x + 20.0).max(34.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 27.0), Sense::click());
+    let w = (galley.size().x + 22.0).max(36.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    let hover = anim_bool(ui.ctx(), resp.id.with("ch"), resp.hovered(), 0.12);
     let p = ui.painter_at(rect);
-    let radius = CornerRadius::same(14);
+    let radius = CornerRadius::same(R_CTRL);
     let (fill, stroke, fg) = if selected {
         (
-            blend(SURFACE, accent, 0.20),
-            blend(BORDER, accent, 0.72),
+            blend(SURFACE_2, accent, 0.18),
+            blend(BORDER, accent, 0.55),
             TEXT,
         )
-    } else if resp.hovered() {
-        (SURFACE_2, BORDER_HI, TEXT)
     } else {
-        (with_alpha(SURFACE, 200), BORDER, MUTED)
+        (
+            blend(SURFACE, SURFACE_2, hover),
+            blend(BORDER, BORDER_HI, hover),
+            blend(MUTED, TEXT, hover),
+        )
     };
     p.rect_filled(rect, radius, fill);
     p.rect_stroke(rect, radius, Stroke::new(1.0, stroke), StrokeKind::Inside);
-    if selected {
-        p.circle_filled(Pos2::new(rect.left() + 9.0, rect.center().y), 2.0, accent);
-        p.galley(
-            Pos2::new(rect.left() + 15.0, rect.center().y - galley.size().y / 2.0),
-            galley,
-            fg,
-        );
-    } else {
-        p.galley(
-            Pos2::new(
-                rect.center().x - galley.size().x / 2.0,
-                rect.center().y - galley.size().y / 2.0,
-            ),
-            galley,
-            fg,
-        );
+    p.galley(
+        Pos2::new(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        fg,
+    );
+    if resp.has_focus() {
+        focus_ring(&p, rect, radius);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Segmented pill control. Returns the index clicked this frame.
+/// Segmented control. Returns the index clicked this frame.
 pub fn segmented(ui: &mut Ui, items: &[(&str, bool)]) -> Option<usize> {
     if items.is_empty() {
         return None;
     }
-    let font = font_medium(11.5);
+    let font = font_medium(12.0);
     let galleys: Vec<_> = items
         .iter()
         .map(|(t, _)| text_galley(ui, t, font.clone(), TEXT))
         .collect();
     let pad_x = 11.0;
     let gap = 2.0;
-    let h = 30.0;
+    let h = 26.0;
     let total_w: f32 = galleys.iter().map(|g| g.size().x + pad_x * 2.0).sum::<f32>()
         + gap * (items.len().saturating_sub(1)) as f32
         + 6.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, h + 6.0), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, CornerRadius::same(11), FIELD);
-    p.rect_stroke(rect, CornerRadius::same(11), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    let outer = CornerRadius::same(R_CTRL);
+    p.rect_filled(rect, outer, FIELD);
+    p.rect_stroke(rect, outer, Stroke::new(1.0, BORDER), StrokeKind::Inside);
 
     let mut x = rect.left() + 3.0;
     let mut clicked = None;
@@ -592,18 +939,21 @@ pub fn segmented(ui: &mut Ui, items: &[(&str, bool)]) -> Option<usize> {
         let w = galleys[i].size().x + pad_x * 2.0;
         let r = Rect::from_min_size(Pos2::new(x, rect.top() + 3.0), Vec2::new(w, h));
         let resp = ui.interact(r, ui.scope_id().with(("seg", i, text)), Sense::click());
-        let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+        let hover = anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
         if *selected {
-            let fill = blend(SURFACE_2, ACCENT, 0.22);
-            p.rect_filled(r, CornerRadius::same(8), fill);
+            let fill = blend(SURFACE_2, ACCENT, 0.18);
+            p.rect_filled(r, CornerRadius::same(5), fill);
             p.rect_stroke(
                 r,
-                CornerRadius::same(8),
-                Stroke::new(1.0, blend(BORDER, ACCENT, 0.55)),
+                CornerRadius::same(5),
+                Stroke::new(1.0, blend(BORDER_HI, ACCENT, 0.25)),
                 StrokeKind::Inside,
             );
         } else if hover > 0.01 {
-            p.rect_filled(r, CornerRadius::same(8), blend(FIELD, SURFACE_3, hover * 0.9));
+            p.rect_filled(r, CornerRadius::same(5), blend(FIELD, SURFACE_2, hover * 0.9));
+        }
+        if resp.has_focus() {
+            focus_ring(&p, r, CornerRadius::same(5));
         }
         let col = if *selected {
             TEXT
@@ -627,19 +977,19 @@ pub fn segmented(ui: &mut Ui, items: &[(&str, bool)]) -> Option<usize> {
     clicked
 }
 
-fn field_frame(focused: bool) -> Frame {
+fn field_frame() -> Frame {
     Frame::new()
         .fill(FIELD)
-        .stroke(Stroke::new(1.0, if focused { blend(BORDER, ACCENT, 0.8) } else { BORDER }))
+        .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(CornerRadius::same(R_CTRL))
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(10, 7))
 }
 
 /// Styled single-line input with consistent focus ring.
 pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
     let resp = ui.add(
         egui::TextEdit::singleline(value)
-            .frame(field_frame(false))
+            .frame(field_frame())
             .hint_text(RichText::new(hint).font(font_regular(12.5)).color(FAINT))
             .font(font_regular(13.0))
             .text_color(TEXT)
@@ -649,11 +999,74 @@ pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Re
     resp
 }
 
+/// Larger single-line input for the journal title.
+pub fn text_field_title(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
+    let resp = ui.add(
+        egui::TextEdit::singleline(value)
+            .frame(
+                Frame::new()
+                    .fill(FIELD)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(CornerRadius::same(R_CTRL))
+                    .inner_margin(Margin::symmetric(12, 9)),
+            )
+            .hint_text(RichText::new(hint).font(font_medium(15.0)).color(FAINT))
+            .font(font_medium(15.0))
+            .text_color(TEXT)
+            .desired_width(width),
+    );
+    paint_focus_ring(ui, &resp);
+    resp
+}
+
+/// Styled single-line password input (masked characters).
+pub fn password_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
+    let resp = ui.add(
+        egui::TextEdit::singleline(value)
+            .password(true)
+            .frame(field_frame())
+            .hint_text(RichText::new(hint).font(font_regular(12.5)).color(FAINT))
+            .font(font_regular(13.0))
+            .text_color(TEXT)
+            .desired_width(width),
+    );
+    paint_focus_ring(ui, &resp);
+    resp
+}
+
+/// Password field with a show/hide toggle on the right.
+pub fn password_field_toggle(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    show: &mut bool,
+) -> Response {
+    let mut resp = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let fw = (width - 62.0).max(80.0);
+        let r = if *show {
+            text_field(ui, value, hint, fw)
+        } else {
+            password_field(ui, value, hint, fw)
+        };
+        let label = if *show { "Hide" } else { "Show" };
+        let btn = paint_button(ui, label, BtnKind::Ghost, Some(56.0), 32.0, true)
+            .on_hover_text(if *show { "Hide password" } else { "Show password" });
+        if btn.clicked() {
+            *show = !*show;
+        }
+        resp = Some(r);
+    });
+    resp.unwrap_or_else(|| ui.interact(Rect::NOTHING, ui.scope_id().with("pw-none"), Sense::hover()))
+}
+
 /// Styled multi-line input.
 pub fn text_area(ui: &mut Ui, value: &mut String, hint: &str, rows: usize) -> Response {
     let resp = ui.add(
         egui::TextEdit::multiline(value)
-            .frame(field_frame(false))
+            .frame(field_frame())
             .hint_text(RichText::new(hint).font(font_regular(13.0)).color(FAINT))
             .font(font_regular(13.0))
             .text_color(TEXT)
@@ -665,18 +1078,17 @@ pub fn text_area(ui: &mut Ui, value: &mut String, hint: &str, rows: usize) -> Re
 }
 
 fn paint_focus_ring(ui: &Ui, resp: &Response) {
-    let r = CornerRadius::same(R_CTRL);
     if resp.has_focus() {
         ui.painter().rect_stroke(
             resp.rect.expand(1.0),
-            r,
-            Stroke::new(1.4, with_alpha(ACCENT, 200)),
+            CornerRadius::same(R_CTRL),
+            Stroke::new(2.0, with_alpha(ACCENT, 118)),
             StrokeKind::Outside,
         );
     } else if resp.hovered() {
         ui.painter().rect_stroke(
             resp.rect,
-            r,
+            CornerRadius::same(R_CTRL),
             Stroke::new(1.0, BORDER_HI),
             StrokeKind::Inside,
         );
@@ -685,24 +1097,21 @@ fn paint_focus_ring(ui: &Ui, resp: &Response) {
 
 /// Custom animated checkbox row.
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
     if resp.clicked() {
         *checked = !*checked;
     }
     let box_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 11.0, rect.center().y),
-        Vec2::new(18.0, 18.0),
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Vec2::new(16.0, 16.0),
     );
     let p = ui.painter_at(rect);
-    let hover = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.12);
-    let t = ui.ctx().animate_bool_with_time(resp.id.with("on"), *checked, 0.14);
-    if hover > 0.01 {
-        p.rect_filled(rect, CornerRadius::same(8), blend(SURFACE, SURFACE_2, hover));
-    }
-    let fill = blend(FIELD, ACCENT, t);
+    let hover = anim_bool(ui.ctx(), resp.id.with("hov"), resp.hovered(), 0.12);
+    let t = anim_bool(ui.ctx(), resp.id.with("on"), *checked, 0.14);
+    let fill = blend(FIELD, ACCENT_SOLID, t);
     let stroke = blend(blend(BORDER_HI, ACCENT, t), Color32::WHITE, 0.10 * hover);
-    p.rect_filled(box_rect, CornerRadius::same(6), fill);
-    p.rect_stroke(box_rect, CornerRadius::same(6), Stroke::new(1.2, stroke), StrokeKind::Inside);
+    p.rect_filled(box_rect, CornerRadius::same(4), fill);
+    p.rect_stroke(box_rect, CornerRadius::same(4), Stroke::new(1.2, stroke), StrokeKind::Inside);
     if t > 0.01 {
         let a = (t * 255.0) as u8;
         let s = Stroke::new(2.1, with_alpha(Color32::WHITE, a));
@@ -714,12 +1123,15 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
         p.line_segment([p2, p3], s);
     }
     p.text(
-        Pos2::new(rect.left() + 30.0, rect.center().y),
+        Pos2::new(rect.left() + 28.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         font_regular(13.0),
         if *checked { TEXT } else { blend(MUTED, TEXT, 0.35) },
     );
+    if resp.has_focus() {
+        focus_ring(&p, box_rect.expand(1.0), CornerRadius::same(4));
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -742,7 +1154,6 @@ pub fn star_rating(ui: &mut Ui, rating: &mut i32) -> bool {
         rel.clamp(0, 4) + 1
     });
     let mut changed = false;
-    let mut clicked_on: Option<i32> = None;
     let p = ui.painter_at(rect);
     for i in 1..=5i32 {
         let c = Pos2::new(rect.left() + (i as f32 - 0.5) * 24.0, rect.center().y);
@@ -778,9 +1189,10 @@ pub fn star_rating(ui: &mut Ui, rating: &mut i32) -> bool {
                 changed = true;
             }
         }
-        clicked_on = Some(*rating);
     }
-    let _ = clicked_on;
+    if resp.has_focus() {
+        focus_ring(&p, rect, CornerRadius::same(R_CTRL));
+    }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -791,23 +1203,19 @@ pub fn star_rating(ui: &mut Ui, rating: &mut i32) -> bool {
 pub fn chevron_button(ui: &mut Ui, left: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::click());
     let p = ui.painter_at(rect);
-    let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
-    p.rect_filled(rect, CornerRadius::same(8), blend(SURFACE_2, SURFACE_3, hover));
+    let hover = anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    p.rect_filled(rect, CornerRadius::same(R_CTRL), blend(SURFACE_2, SURFACE_3, hover));
     p.rect_stroke(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(R_CTRL),
         Stroke::new(1.0, blend(BORDER, BORDER_HI, hover)),
         StrokeKind::Inside,
     );
     let c = rect.center();
-    let col = blend(MUTED, TEXT, hover);
-    let s = Stroke::new(1.6, col);
-    let sgn = if left { 1.0 } else { -1.0 };
-    let a = Pos2::new(c.x + 2.4 * sgn, c.y - 4.2);
-    let b = Pos2::new(c.x - 2.0 * sgn, c.y);
-    let d = Pos2::new(c.x + 2.4 * sgn, c.y + 4.2);
-    p.line_segment([a, b], s);
-    p.line_segment([b, d], s);
+    icon(&p, c, if left { Icon::ChevronLeft } else { Icon::ChevronRight }, blend(MUTED, TEXT, hover));
+    if resp.has_focus() {
+        focus_ring(&p, rect, CornerRadius::same(R_CTRL));
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -815,29 +1223,30 @@ pub fn chevron_button(ui: &mut Ui, left: bool) -> Response {
 pub fn close_button(ui: &mut Ui) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::click());
     let p = ui.painter_at(rect);
-    let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
-    p.rect_filled(rect, CornerRadius::same(8), blend(SURFACE_2, SURFACE_3, hover));
+    let hover = anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    p.rect_filled(rect, CornerRadius::same(R_CTRL), blend(SURFACE_2, SURFACE_3, hover));
     p.rect_stroke(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(R_CTRL),
         Stroke::new(1.0, blend(BORDER, BORDER_HI, hover)),
         StrokeKind::Inside,
     );
-    let c = rect.center();
-    let s = Stroke::new(1.6, blend(MUTED, TEXT, hover));
-    p.line_segment([Pos2::new(c.x - 4.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], s);
-    p.line_segment([Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x - 4.0, c.y + 4.0)], s);
+    icon(&p, rect.center(), Icon::Close, blend(MUTED, TEXT, hover));
+    if resp.has_focus() {
+        focus_ring(&p, rect, CornerRadius::same(R_CTRL));
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Compact stat row: label left, monospace value right.
 pub fn stat_line(ui: &mut Ui, label: &str, value: &str, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 27.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
     let p = ui.painter_at(rect);
+    let lbl = fit_text(&p, label, font_regular(12.0), rect.width() - 120.0);
     p.text(
         Pos2::new(rect.left(), rect.center().y),
         Align2::LEFT_CENTER,
-        label,
+        lbl,
         font_regular(12.0),
         MUTED,
     );
@@ -850,29 +1259,29 @@ pub fn stat_line(ui: &mut Ui, label: &str, value: &str, color: Color32) {
     );
 }
 
-/// Small rounded badge; returns its rect. `pos` is the top-left corner.
+/// Small flat pill badge; returns its rect. `pos` is the top-left corner.
 pub fn badge(p: &Painter, pos: Pos2, text: &str, fg: Color32, bg: Color32) -> Rect {
-    let font = font_medium(9.8);
+    let font = font_medium(10.0);
     let galley = p.layout_no_wrap(text.to_string(), font, fg);
-    let size = Vec2::new(galley.size().x + 14.0, 19.0);
+    let size = Vec2::new(galley.size().x + 14.0, 20.0);
     let rect = Rect::from_min_size(pos, size);
-    p.rect_filled(rect, CornerRadius::same(6), bg);
+    p.rect_filled(rect, CornerRadius::same(R_PILL), bg);
     p.galley(
-        Pos2::new(rect.left() + 7.0, rect.top() + (19.0 - galley.size().y) / 2.0),
+        Pos2::new(rect.left() + 7.0, rect.top() + (20.0 - galley.size().y) / 2.0),
         galley,
         fg,
     );
     rect
 }
 
-/// Tinted rounded pill (return %, streaks, day summary). Not interactive.
+/// Tinted pill label (return %, streaks, mood). Not interactive.
 pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Rect {
     let font = font_medium(11.0);
     let galley = text_galley(ui, text, font, fg);
     let w = galley.size().x + 18.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 23.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, CornerRadius::same(12), bg);
+    p.rect_filled(rect, CornerRadius::same(R_PILL), bg);
     p.galley(
         Pos2::new(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -881,12 +1290,12 @@ pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Rect {
     rect
 }
 
-/// Painted pill placed at an explicit position (for manual layouts). `size` is the height.
+/// Painted pill placed at an explicit position (for manual layouts). `height` is the height.
 pub fn pill_at(p: &Painter, pos: Pos2, text: &str, fg: Color32, bg: Color32, font: FontId, pad_x: f32, height: f32) -> Rect {
     let galley = p.layout_no_wrap(text.to_string(), font, fg);
     let w = galley.size().x + pad_x * 2.0;
     let rect = Rect::from_min_size(pos, Vec2::new(w, height));
-    p.rect_filled(rect, CornerRadius::same((height / 2.0).round().clamp(1.0, 255.0) as u8), bg);
+    p.rect_filled(rect, CornerRadius::same(R_PILL), bg);
     p.galley(
         Pos2::new(rect.left() + pad_x, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -895,20 +1304,150 @@ pub fn pill_at(p: &Painter, pos: Pos2, text: &str, fg: Color32, bg: Color32, fon
     rect
 }
 
-/// Soft horizontal pill accent bar used for decorative underlines.
-#[allow(dead_code)]
-pub fn gradient_rule(p: &Painter, rect: Rect, color: Color32) {
-    let mut mesh = Mesh::default();
-    let left = with_alpha(color, 0);
-    let right = color;
-    let idx = mesh.vertices.len() as u32;
-    mesh.colored_vertex(rect.left_top(), left);
-    mesh.colored_vertex(rect.right_top(), right);
-    mesh.colored_vertex(rect.right_bottom(), right);
-    mesh.colored_vertex(rect.left_bottom(), left);
-    mesh.add_triangle(idx, idx + 1, idx + 2);
-    mesh.add_triangle(idx, idx + 2, idx + 3);
-    p.add(Shape::mesh(mesh));
+/// Status pill with a leading dot, painted in the current layout. Returns its rect.
+pub fn status_pill(ui: &mut Ui, text: &str, color: Color32) -> Rect {
+    let galley = text_galley(ui, text, font_medium(11.0), color);
+    let w = galley.size().x + 30.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::same(R_PILL), with_alpha(color, 26));
+    p.circle_filled(Pos2::new(rect.left() + 11.0, rect.center().y), 3.2, color);
+    p.galley(
+        Pos2::new(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    rect
+}
+
+
+// ---------- extra layout helpers (UI 10X) ----------
+
+/// Two-letter initials for an avatar dot.
+pub fn initials(name: &str) -> String {
+    let mut it = name.split_whitespace().filter(|w| !w.is_empty());
+    let first_word = it.next().unwrap_or("?");
+    let mut chars = first_word.chars();
+    let first = chars.next().unwrap_or('?');
+    // Single-word names (e.g. "FusionMarket") use their first two letters;
+    // multi-word names use the first letter of each of the first two words.
+    let second = it
+        .next()
+        .and_then(|w| w.chars().next())
+        .or_else(|| chars.next())
+        .unwrap_or(first);
+    format!(
+        "{}{}",
+        first.to_ascii_uppercase(),
+        second.to_ascii_uppercase()
+    )
+}
+
+/// Small uppercase field label above inputs.
+pub fn field_label(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).font(font_medium(11.0)).color(MUTED));
+}
+
+/// Quiet helper text under a control.
+pub fn helper_text(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).font(font_regular(11.5)).color(FAINT));
+}
+
+/// Full-width primary button.
+pub fn primary_button_full(ui: &mut Ui, text: &str, enabled: bool) -> Response {
+    let w = ui.available_width();
+    paint_button(ui, text, BtnKind::Primary, Some(w), 34.0, enabled)
+}
+
+/// Full-width soft button.
+pub fn soft_button_full(ui: &mut Ui, text: &str, color: Color32, enabled: bool) -> Response {
+    let w = ui.available_width();
+    paint_button(ui, text, BtnKind::Soft(color), Some(w), 32.0, enabled)
+}
+
+/// Full-width danger button.
+pub fn danger_button_full(ui: &mut Ui, text: &str, enabled: bool) -> Response {
+    let w = ui.available_width();
+    paint_button(ui, text, BtnKind::Danger, Some(w), 32.0, enabled)
+}
+
+/// Flat 30x30 icon-only button with tooltip.
+pub fn icon_button(ui: &mut Ui, kind: Icon, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0, 30.0), Sense::click());
+    let hover = anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    let p = ui.painter_at(rect);
+    let r = CornerRadius::same(R_CTRL);
+    p.rect_filled(rect, r, blend(blend(SURFACE, SURFACE_2, hover), SURFACE_3, hover * 0.5));
+    p.rect_stroke(rect, r, Stroke::new(1.0, blend(BORDER, BORDER_HI, hover)), StrokeKind::Inside);
+    icon(&p, rect.center(), kind, blend(MUTED, TEXT, hover));
+    if resp.has_focus() {
+        focus_ring(&p, rect, r);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tooltip)
+}
+
+/// Clickable dropdown row (server suggestions, menu rows). Draws text left / optional check right.
+pub fn select_row(ui: &mut Ui, text: &str, selected: bool, width: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    let p = ui.painter_at(rect);
+    let hov = anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.10);
+    let r = CornerRadius::same(5);
+    let fill = if selected { ACCENT_DIM } else { blend(SURFACE_2, SURFACE_3, hov) };
+    p.rect_filled(rect, r, fill);
+    let label = fit_text(&p, text, font_regular(12.5), rect.width() - 30.0);
+    p.text(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font_regular(12.5),
+        if selected { TEXT } else { blend(MUTED, TEXT, hov) },
+    );
+    if selected {
+        icon(&p, Pos2::new(rect.right() - 13.0, rect.center().y), Icon::Check, ACCENT);
+    }
+    if resp.has_focus() {
+        focus_ring(&p, rect, r);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Centered empty state inside a card/region. Returns true if the CTA was clicked.
+pub fn empty_state(ui: &mut Ui, kind: Icon, title: &str, body: &str, cta: Option<&str>) -> bool {
+    let mut clicked = false;
+    ui.vertical_centered(|ui| {
+        ui.add_space(24.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 44.0), Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, CornerRadius::same(12), SURFACE_2);
+        p.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        icon(&p, rect.center(), kind, MUTED);
+        ui.add_space(10.0);
+        ui.label(RichText::new(title).font(font_medium(15.0)).color(TEXT));
+        ui.add_space(2.0);
+        ui.add(egui::Label::new(RichText::new(body).font(font_regular(12.0)).color(MUTED)).wrap());
+        if let Some(label) = cta {
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(Vec2::new(160.0, 34.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if primary_button_sized(ui, label, 160.0, 34.0, true).clicked() {
+                    clicked = true;
+                }
+            });
+        }
+        ui.add_space(24.0);
+    });
+    clicked
+}
+
+/// Keyboard hint chip (e.g. "Ctrl 1").
+pub fn kbd(ui: &mut Ui, text: &str) {
+    let p = ui.painter();
+    let g = p.layout_no_wrap(text.to_string(), font_mono(10.0), FAINT);
+    let w = g.size().x + 12.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 18.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::same(4), SURFACE_2);
+    p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    p.galley(Pos2::new(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0), g, FAINT);
 }
 
 // ---------- formatting ----------
@@ -933,9 +1472,9 @@ pub fn thousands(x: f64) -> String {
 
 /// With sign: "+$1,234.50" / "-$320.10". `currency` is a prefix symbol.
 pub fn money_signed(x: f64, currency: &str) -> String {
-    let sign = if x > 0.0 {
+    let sign = if x > 0.0001 {
         "+"
-    } else if x < 0.0 {
+    } else if x < -0.0001 {
         "-"
     } else {
         ""
@@ -947,7 +1486,7 @@ pub fn money_signed(x: f64, currency: &str) -> String {
 pub fn money(x: f64, currency: &str) -> String {
     format!(
         "{}{}{}",
-        if x < 0.0 { "-" } else { "" },
+        if x < -0.0001 { "-" } else { "" },
         currency,
         thousands(x.abs())
     )
@@ -1011,6 +1550,11 @@ pub fn price(x: f64, symbol: &str) -> String {
     format!("{:.*}", digits, x)
 }
 
+/// Price with an explicit 2-decimal display (manual entries, summaries).
+pub fn price2(x: f64) -> String {
+    format!("{:.2}", x)
+}
+
 #[allow(dead_code)]
 pub fn volume(v: f64) -> String {
     if v.fract() == 0.0 {
@@ -1051,10 +1595,36 @@ pub fn dt_long(ms: i64, tz_offset_mins: i32) -> String {
         .unwrap_or_default()
 }
 
+/// "12s ago" · "4m ago" · "2h ago" · "3d ago". Caller adds "Saved"/"Synced" etc.
+pub fn rel_time(ts_ms: i64, now_ms: i64) -> String {
+    if ts_ms <= 0 {
+        return "never".into();
+    }
+    let secs = ((now_ms - ts_ms).max(0)) / 1000;
+    if secs < 5 {
+        "just now".into()
+    } else if secs < 60 {
+        format!("{secs}s ago")
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86_400)
+    }
+}
+
+/// Timezone offset label: "+05:00".
+pub fn tz_label(mins: i32) -> String {
+    let sign = if mins < 0 { '-' } else { '+' };
+    let a = mins.abs();
+    format!("{}{:02}:{:02}", sign, a / 60, a % 60)
+}
+
 pub fn pnl_color(pnl: f64) -> Color32 {
-    if pnl > 0.0 {
+    if pnl > 0.0001 {
         GREEN
-    } else if pnl < 0.0 {
+    } else if pnl < -0.0001 {
         RED
     } else {
         MUTED

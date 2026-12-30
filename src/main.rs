@@ -1,7 +1,7 @@
 //! TraderLog — local-first trading journal. Pure Rust, single binary, native window.
 //!
 //! Usage:
-//!   traderlog                 open the app (seeds demo data on first launch)
+//!   traderlog                 open the app (first launch opens a short setup wizard)
 //!   traderlog --version       print version
 //!   traderlog --help          this help
 //!
@@ -17,8 +17,11 @@ mod demo;
 // Interface kept for the upcoming MT5 / CSV import milestone.
 #[allow(dead_code)]
 mod ingest;
+mod live_worker;
 mod metrics;
 mod model;
+mod mt5;
+mod mt5_live;
 mod theme;
 mod views;
 
@@ -41,12 +44,13 @@ fn print_help() {
         "TraderLog {VERSION} — local-first trading journal (pure Rust, single binary)\n\
          \n\
          USAGE:\n\
-         \x20 traderlog                 open the app (demo data is seeded on first launch)\n\
+         \x20 traderlog                 open the app (first launch opens a short setup wizard)\n\
          \x20 traderlog --version       print version\n\
          \x20 traderlog --help          show this help\n\
          \n\
          ENV:\n\
          \x20 TRADERLOG_DB=<path>       use a custom SQLite database file\n\
+         \x20 TRADERLOG_SIZE=1280x720  start windowed at a fixed size (skips maximize; for QA)\n\
          \n\
          DATA:\n\
          \x20 Linux:   ~/.local/share/traderlog/traderlog.db\n\
@@ -70,21 +74,51 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    let mut inner = [1440.0f32, 900.0];
-    if let Ok(sz) = std::env::var("TRADERLOG_SIZE") {
+    let db_path = match std::env::var_os("TRADERLOG_DB") {
+        Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
+        _ => db::default_db_path(),
+    };
+    let size_env = std::env::var("TRADERLOG_SIZE").ok();
+    let shot_env = std::env::var("TRADERLOG_SHOT")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    // Always launch maximized (fills the screen with the normal title bar/dock; F11 toggles
+    // true fullscreen, un-maximizing restores the remembered windowed size).
+    // TRADERLOG_SIZE / TRADERLOG_SHOT keep a fixed windowed size for QA.
+    let fixed_window = size_env.is_some() || shot_env.is_some();
+    let saved = db::peek_setting(&db_path, "win_w")
+        .and_then(|w| w.parse::<f32>().ok())
+        .zip(
+            db::peek_setting(&db_path, "win_h").and_then(|h| h.parse::<f32>().ok()),
+        )
+        .filter(|(w, h)| w.is_finite() && h.is_finite() && *w >= 1080.0 && *h >= 680.0)
+        .map(|(w, h)| [w, h]);
+    let mut inner = saved.unwrap_or([1440.0, 900.0]);
+    if let Some(sz) = &size_env {
         if let Some((w, h)) = sz.split_once('x') {
             if let (Ok(w), Ok(h)) = (w.trim().parse::<f32>(), h.trim().parse::<f32>()) {
-                inner = [w, h];
+                if w.is_finite() && h.is_finite() && w >= 640.0 && h >= 480.0 {
+                    inner = [w, h];
+                }
             }
         }
     }
+    let min_size = if fixed_window {
+        [640.0, 480.0]
+    } else {
+        [1080.0, 680.0]
+    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("TraderLog")
+        .with_app_id("traderlog")
+        .with_icon(window_icon())
+        .with_inner_size(inner)
+        .with_min_inner_size(min_size);
+    if !fixed_window {
+        viewport = viewport.with_maximized(true);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("TraderLog")
-            .with_app_id("traderlog")
-            .with_icon(window_icon())
-            .with_inner_size(inner)
-            .with_min_inner_size([1080.0, 680.0]),
+        viewport,
         ..Default::default()
     };
 
