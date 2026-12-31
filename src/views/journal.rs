@@ -201,9 +201,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
                                     let x = rect.left() + 12.0;
                                     let right = rect.right() - 12.0;
-                                    let (pnl_txt, pnl_col) = match (pnl, trades) {
-                                        (Some(pnl), n) if *n > 0 => {
-                                            (money_signed(*pnl, &cur), pnl_color(*pnl))
+                                    let has_trades = *trades > 0;
+                                    let (pnl_txt, pnl_col) = match pnl {
+                                        Some(p) if has_trades => {
+                                            (money_signed(*p, &cur), pnl_color(*p))
                                         }
                                         _ => ("—".to_string(), FAINT),
                                     };
@@ -213,22 +214,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                         pnl_txt,
                                         font_mono(11.0),
                                         pnl_col,
-                                    );
-                                    let sub = if *trades > 0 {
-                                        format!(
-                                            "{} trade{}",
-                                            trades,
-                                            if *trades == 1 { "" } else { "s" }
-                                        )
-                                    } else {
-                                        "no trades".to_string()
-                                    };
-                                    p.text(
-                                        pos2(right, rect.top() + 36.0),
-                                        Align2::RIGHT_CENTER,
-                                        sub,
-                                        font_regular(10.0),
-                                        FAINT,
                                     );
 
                                     p.text(
@@ -243,7 +228,39 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                         },
                                     );
 
-                                    let sub_w = (rect.width() - 24.0 - 78.0).max(40.0);
+                                    // Second line: the note preview gets the full row; a trade
+                                    // count only appears on the right when there are trades.
+                                    let trades_txt = if has_trades {
+                                        Some(format!(
+                                            "{} trade{}",
+                                            trades,
+                                            if *trades == 1 { "" } else { "s" }
+                                        ))
+                                    } else {
+                                        None
+                                    };
+                                    let trades_w = trades_txt
+                                        .as_ref()
+                                        .map(|t| {
+                                            p.layout_no_wrap(
+                                                t.clone(),
+                                                font_regular(10.0),
+                                                FAINT,
+                                            )
+                                            .size()
+                                            .x
+                                                + 10.0
+                                        })
+                                        .unwrap_or(0.0);
+                                    if let Some(t) = &trades_txt {
+                                        p.text(
+                                            pos2(right, rect.top() + 36.0),
+                                            Align2::RIGHT_CENTER,
+                                            t,
+                                            font_regular(10.0),
+                                            FAINT,
+                                        );
+                                    }
                                     let mut sx = x;
                                     if *has_entry {
                                         if *has_mood {
@@ -259,11 +276,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                         } else {
                                             snippet.clone()
                                         };
+                                        let avail_w = (right - trades_w - sx).max(30.0);
                                         let txt = fit_text(
                                             &p,
                                             &txt,
                                             font_regular(10.8),
-                                            (sub_w - (sx - x)).max(30.0),
+                                            avail_w,
                                         );
                                         p.text(
                                             pos2(sx, rect.top() + 36.0),
@@ -416,18 +434,77 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                     }
                                 }
 
-                                // mood
+                                // mood — fixed 4-per-row grid so pills never orphan
+                                ui.add_space(2.0);
                                 eyebrow(ui, "Mood");
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                                    for m in demo::MOODS {
-                                        let sel = app.j_mood == m;
-                                        if chip(ui, m, sel, PURPLE).clicked() {
-                                            app.j_mood =
-                                                if sel { String::new() } else { m.to_string() };
-                                        }
+                                ui.add_space(4.0);
+                                {
+                                    let cols = 4usize;
+                                    let gap = 5.0;
+                                    let cw = ((ui.available_width() - gap * (cols as f32 - 1.0))
+                                        / cols as f32)
+                                        .floor()
+                                        .max(56.0);
+                                    let moods = crate::demo::MOODS;
+                                    for row in moods.chunks(cols) {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(gap, gap);
+                                            for m in row {
+                                                let sel = app.j_mood == *m;
+                                                if chip_sized(ui, m, sel, PURPLE, cw).clicked() {
+                                                    app.j_mood = if sel {
+                                                        String::new()
+                                                    } else {
+                                                        m.to_string()
+                                                    };
+                                                }
+                                            }
+                                        });
                                     }
+                                }
+                                ui.add_space(4.0);
+
+                                // notes (above the checklist so the editor opens on writing)
+                                ui.horizontal(|ui| {
+                                    eyebrow(ui, "Notes");
+                                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let words = app.j_note.split_whitespace().count();
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} word{}",
+                                                words,
+                                                if words == 1 { "" } else { "s" }
+                                            ))
+                                            .font(font_mono(10.2))
+                                            .color(FAINT),
+                                        );
+                                    });
                                 });
+                                ui.add_space(4.0);
+                                if app.j_note.trim().is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                                        for (label, starter) in [
+                                            ("What went well", "What went well:\n- "),
+                                            ("What to improve", "What to improve:\n- "),
+                                            ("Tomorrow", "Tomorrow's plan:\n- "),
+                                        ] {
+                                            if chip(ui, label, false, ACCENT).clicked() {
+                                                app.j_note = starter.to_string();
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                }
+                                let note_rows =
+                                    (((full_h - 400.0) / 20.0).round() as usize).clamp(5, 12);
+                                let _ = text_area(
+                                    ui,
+                                    &mut app.j_note,
+                                    "What went well? What will you do differently?",
+                                    note_rows,
+                                );
+                                ui.add_space(4.0);
 
                                 // rules checklist (two columns when the editor is wide)
                                 if app.j_checklist.len() != demo::CHECKLIST.len() {
@@ -469,43 +546,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                     ui.spacing_mut().item_spacing.y = 6.0;
                                 }
                                 app.j_checklist = checks;
-
-                                // notes
-                                eyebrow(ui, "Notes");
-                                if app.j_note.trim().is_empty() {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                                        for (label, starter) in [
-                                            ("What went well", "What went well:\n- "),
-                                            ("What to improve", "What to improve:\n- "),
-                                            ("Tomorrow", "Tomorrow's plan:\n- "),
-                                        ] {
-                                            if chip(ui, label, false, ACCENT).clicked() {
-                                                app.j_note = starter.to_string();
-                                            }
-                                        }
-                                    });
-                                }
-                                let note_rows =
-                                    (((full_h - 470.0) / 20.0).round() as usize).clamp(5, 12);
-                                let _ = text_area(
-                                    ui,
-                                    &mut app.j_note,
-                                    "What went well? What will you do differently?",
-                                    note_rows,
-                                );
-                                ui.horizontal(|ui| {
-                                    let words = app.j_note.split_whitespace().count();
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} word{}",
-                                            words,
-                                            if words == 1 { "" } else { "s" }
-                                        ))
-                                        .font(font_mono(10.2))
-                                        .color(FAINT),
-                                    );
-                                });
                             });
 
                         // pinned footer (always visible)

@@ -297,11 +297,6 @@ fn accounts_card(app: &mut App, ui: &mut Ui, w: f32) {
         });
         ui.add_space(12.0);
 
-        if app.acc_form_open {
-            account_form(app, ui);
-            ui.add_space(12.0);
-        }
-
         if accounts.is_empty() {
             ui.label(
                 RichText::new("No accounts yet. Add one to start importing trades.")
@@ -387,31 +382,67 @@ fn accounts_card(app: &mut App, ui: &mut Ui, w: f32) {
                                             pill(ui, "ACTIVE", ACCENT, with_alpha(ACCENT, 26));
                                         }
                                     });
-                                    let mut parts: Vec<String> = Vec::new();
-                                    if !a.broker.is_empty() {
-                                        parts.push(a.broker.clone());
-                                    }
+                                    let mut left_parts: Vec<String> = Vec::new();
                                     if !a.login.is_empty() {
-                                        parts.push(format!("login {}", a.login));
+                                        left_parts.push(format!("login {}", a.login));
                                     }
                                     if !a.server.is_empty() {
-                                        parts.push(a.server.clone());
+                                        left_parts.push(a.server.clone());
                                     }
-                                    parts.push(a.currency.clone());
+                                    if left_parts.is_empty() && !a.broker.is_empty() {
+                                        left_parts.push(a.broker.clone());
+                                    }
+                                    let left_txt = if left_parts.is_empty() {
+                                        "No MT5 link".to_string()
+                                    } else {
+                                        left_parts.join("  ·  ")
+                                    };
                                     let n = counts.get(&a.id).copied().unwrap_or(0);
-                                    parts.push(format!(
-                                        "{} {}",
+                                    let right_txt = format!(
+                                        "{}  ·  {} trade{}",
+                                        a.currency,
                                         n,
-                                        if n == 1 { "trade" } else { "trades" }
-                                    ));
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(parts.join("  ·  "))
-                                                .font(font_mono(11.0))
-                                                .color(FAINT),
-                                        )
-                                        .truncate(),
+                                        if n == 1 { "" } else { "s" }
                                     );
+                                    let broker = a.broker.clone();
+                                    let cur_code = a.currency.clone();
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        let rw = ui
+                                            .painter()
+                                            .layout_no_wrap(
+                                                right_txt.clone(),
+                                                font_mono(10.5),
+                                                FAINT,
+                                            )
+                                            .size()
+                                            .x;
+                                        let lw = (col_w - rw - 16.0).max(40.0);
+                                        let lt = fit_text(
+                                            ui.painter(),
+                                            &left_txt,
+                                            font_mono(10.5),
+                                            lw,
+                                        );
+                                        ui.label(
+                                            RichText::new(lt).font(font_mono(10.5)).color(FAINT),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(&right_txt)
+                                                        .font(font_mono(10.5))
+                                                        .color(FAINT),
+                                                )
+                                                .on_hover_text(if broker.is_empty() {
+                                                    cur_code.clone()
+                                                } else {
+                                                    format!("{} · {}", broker, cur_code)
+                                                });
+                                            },
+                                        );
+                                    });
                                 });
                             },
                         );
@@ -446,107 +477,6 @@ fn accounts_card(app: &mut App, ui: &mut Ui, w: f32) {
     if let Some(id) = ask_delete {
         app.confirm_delete_account = Some(id);
     }
-}
-
-fn account_form(app: &mut App, ui: &mut Ui) {
-    let editing = app.acc_form_id != 0;
-    egui::Frame::new()
-        .fill(SURFACE_2)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(R_CTRL))
-        .inner_margin(egui::Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            theme::eyebrow(ui, if editing { "Edit account" } else { "New account" });
-            ui.add_space(10.0);
-
-            let w = ui.available_width();
-            let gap = SP12;
-            let half = ((w - gap) / 2.0).floor().max(120.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                form_field(
-                    ui,
-                    "Account name",
-                    &mut app.acc_form_name,
-                    "e.g. Exness Real",
-                    half,
-                );
-                form_field(ui, "Broker", &mut app.acc_form_broker, "e.g. Exness", half);
-            });
-            ui.add_space(10.0);
-
-            let login_w = 200.0_f32.min((w - gap - 160.0).max(120.0));
-            let server_w = (w - login_w - gap).max(160.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                form_field(
-                    ui,
-                    "MT5 login (optional)",
-                    &mut app.acc_form_login,
-                    "digits on the account",
-                    login_w,
-                );
-                form_field(
-                    ui,
-                    "MT5 server (optional)",
-                    &mut app.acc_form_server,
-                    "e.g. Exness-MT5Real8",
-                    server_w,
-                );
-            });
-            ui.add_space(10.0);
-
-            let cur_w = 100.0;
-            let bal_w = 196.0;
-            let demo_w = (w - cur_w - bal_w - gap * 2.0).max(160.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                form_field(ui, "Currency", &mut app.acc_form_currency, "USD", cur_w);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    theme::field_label(ui, "Starting balance");
-                    let sym = theme::currency_symbol(&app.acc_form_currency);
-                    styled_drag_money(ui, &mut app.acc_form_balance, &sym, bal_w, 36.0);
-                });
-                ui.vertical(|ui| {
-                    ui.set_width(demo_w);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    theme::field_label(ui, "Account type");
-                    checkbox(ui, &mut app.acc_form_demo, "Demo account");
-                });
-            });
-
-            if !app.acc_form_error.is_empty() {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(&app.acc_form_error)
-                        .font(font_regular(11.5))
-                        .color(RED),
-                );
-            }
-            ui.add_space(12.0);
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if primary_button(ui, if editing { "Save account" } else { "Create account" })
-                    .clicked()
-                {
-                    app.save_account_form();
-                }
-                if soft_button(ui, "Cancel", MUTED).clicked() {
-                    app.cancel_account_form();
-                }
-            });
-        });
-}
-
-fn form_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, width: f32) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        theme::field_label(ui, label);
-        text_field(ui, value, hint, width);
-    });
 }
 
 // ---------- General: defaults ----------
@@ -825,7 +755,7 @@ fn risk_control(ui: &mut Ui, value: &mut f64) -> bool {
 }
 
 /// Flat mono money drag control (currency symbol + frameless DragValue in one field box).
-fn styled_drag_money(ui: &mut Ui, value: &mut f64, cur: &str, width: f32, row_h: f32) {
+pub(crate) fn styled_drag_money(ui: &mut Ui, value: &mut f64, cur: &str, width: f32, row_h: f32) {
     ui.allocate_ui_with_layout(
         vec2(width, row_h),
         Layout::left_to_right(egui::Align::Center),
@@ -846,7 +776,7 @@ fn styled_drag_money(ui: &mut Ui, value: &mut f64, cur: &str, width: f32, row_h:
                             ui.add(
                                 egui::DragValue::new(value)
                                     .speed(100.0)
-                                    .range(1.0..=1e12)
+                                    .range(0.0..=1e12)
                                     .max_decimals(2)
                                     .custom_formatter(|v, _| thousands(v)),
                             );

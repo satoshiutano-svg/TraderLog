@@ -81,6 +81,26 @@ pub fn anim_bool(ctx: &egui::Context, id: egui::Id, value: bool, secs: f32) -> f
     }
 }
 
+/// Ease-out cubic for entrances (0..1 in → 0..1 out). Snaps when reduced motion is on.
+pub fn ease_out(t: f32) -> f32 {
+    if reduce_motion() {
+        return 1.0;
+    }
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Breathing brightness for live status dots (0.55..1.0 over a 2 s cycle).
+/// Returns 1.0 when reduced motion is on; only schedules repaints while active.
+pub fn pulse(ctx: &egui::Context, active: bool) -> f32 {
+    if !active || reduce_motion() {
+        return 1.0;
+    }
+    let t = ctx.input(|i| i.time) as f32;
+    ctx.request_repaint_after(std::time::Duration::from_millis(80));
+    0.775 + 0.225 * (t * std::f32::consts::PI).sin()
+}
+
 pub fn with_alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
@@ -845,6 +865,18 @@ pub fn primary_button_sized(ui: &mut Ui, text: &str, width: f32, height: f32, en
     paint_button(ui, text, BtnKind::Primary, Some(width), height, enabled)
 }
 
+/// Disabled primary button with a breathing dot, used while a connect is in flight.
+pub fn primary_button_loading(ui: &mut Ui, text: &str, width: f32, height: f32) -> Response {
+    let resp = paint_button(ui, text, BtnKind::Primary, Some(width), height, false);
+    let k = pulse(ui.ctx(), true);
+    let p = ui.painter_at(resp.rect);
+    let g = p.layout_no_wrap(text.to_string(), font_medium(13.0), Color32::PLACEHOLDER);
+    let cx = resp.rect.center().x - g.size().x / 2.0;
+    let dot = Pos2::new(cx - 12.0, resp.rect.center().y);
+    p.circle_filled(dot, 2.8, with_alpha(Color32::from_rgb(244, 246, 250), (110.0 + 130.0 * k) as u8));
+    resp
+}
+
 /// Subtle tinted outlined button (30px).
 pub fn soft_button(ui: &mut Ui, text: &str, color: Color32) -> Response {
     paint_button(ui, text, BtnKind::Soft(color), None, 30.0, true)
@@ -878,23 +910,24 @@ pub fn chip(ui: &mut Ui, text: &str, selected: bool, accent: Color32) -> Respons
     let font = font_medium(12.0);
     let galley = text_galley(ui, text, font, TEXT);
     let w = (galley.size().x + 22.0).max(36.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    chip_sized(ui, text, selected, accent, w)
+}
+
+/// Like `chip`, but fills an exact width (used for grid-aligned mood pills).
+pub fn chip_sized(ui: &mut Ui, text: &str, selected: bool, accent: Color32, width: f32) -> Response {
+    let font = font_medium(12.0);
+    let galley = text_galley(ui, text, font, TEXT);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
     let hover = anim_bool(ui.ctx(), resp.id.with("ch"), resp.hovered(), 0.12);
+    let on = anim_bool(ui.ctx(), resp.id.with("on"), selected, 0.14);
     let p = ui.painter_at(rect);
     let radius = CornerRadius::same(R_CTRL);
-    let (fill, stroke, fg) = if selected {
-        (
-            blend(SURFACE_2, accent, 0.18),
-            blend(BORDER, accent, 0.55),
-            TEXT,
-        )
-    } else {
-        (
-            blend(SURFACE, SURFACE_2, hover),
-            blend(BORDER, BORDER_HI, hover),
-            blend(MUTED, TEXT, hover),
-        )
-    };
+    let rest_fill = blend(SURFACE, SURFACE_2, hover);
+    let rest_stroke = blend(BORDER, BORDER_HI, hover);
+    let rest_fg = blend(MUTED, TEXT, hover);
+    let fill = blend(rest_fill, blend(SURFACE_2, accent, 0.18), on);
+    let stroke = blend(rest_stroke, blend(BORDER, accent, 0.55), on);
+    let fg = blend(rest_fg, TEXT, on);
     p.rect_filled(rect, radius, fill);
     p.rect_stroke(rect, radius, Stroke::new(1.0, stroke), StrokeKind::Inside);
     p.galley(
@@ -940,26 +973,21 @@ pub fn segmented(ui: &mut Ui, items: &[(&str, bool)]) -> Option<usize> {
         let r = Rect::from_min_size(Pos2::new(x, rect.top() + 3.0), Vec2::new(w, h));
         let resp = ui.interact(r, ui.scope_id().with(("seg", i, text)), Sense::click());
         let hover = anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
-        if *selected {
-            let fill = blend(SURFACE_2, ACCENT, 0.18);
-            p.rect_filled(r, CornerRadius::same(5), fill);
-            p.rect_stroke(
-                r,
-                CornerRadius::same(5),
-                Stroke::new(1.0, blend(BORDER_HI, ACCENT, 0.25)),
-                StrokeKind::Inside,
-            );
-        } else if hover > 0.01 {
-            p.rect_filled(r, CornerRadius::same(5), blend(FIELD, SURFACE_2, hover * 0.9));
-        }
+        let on = anim_bool(ui.ctx(), resp.id.with("on"), *selected, 0.16);
+        let rest = blend(FIELD, SURFACE_2, hover * 0.9);
+        let fill = blend(rest, blend(SURFACE_2, ACCENT, 0.18), on);
+        let stroke = blend(FIELD, blend(BORDER_HI, ACCENT, 0.25), on);
+        p.rect_filled(r, CornerRadius::same(5), fill);
+        p.rect_stroke(
+            r,
+            CornerRadius::same(5),
+            Stroke::new(1.0, stroke),
+            StrokeKind::Inside,
+        );
         if resp.has_focus() {
             focus_ring(&p, r, CornerRadius::same(5));
         }
-        let col = if *selected {
-            TEXT
-        } else {
-            blend(MUTED, TEXT, hover)
-        };
+        let col = blend(blend(MUTED, TEXT, hover), TEXT, on);
         let g = galleys[i].clone();
         p.galley(
             Pos2::new(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0),
@@ -985,11 +1013,32 @@ fn field_frame() -> Frame {
         .inner_margin(Margin::symmetric(10, 7))
 }
 
+/// Input frame that turns red for field-level validation errors.
+fn field_frame_state(invalid: bool) -> Frame {
+    let f = field_frame();
+    if invalid {
+        f.stroke(Stroke::new(1.0, blend(BORDER, RED, 0.85)))
+    } else {
+        f
+    }
+}
+
 /// Styled single-line input with consistent focus ring.
 pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
+    text_field_state(ui, value, hint, width, false)
+}
+
+/// Single-line input with an optional invalid (red border) state.
+pub fn text_field_state(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    invalid: bool,
+) -> Response {
     let resp = ui.add(
         egui::TextEdit::singleline(value)
-            .frame(field_frame())
+            .frame(field_frame_state(invalid))
             .hint_text(RichText::new(hint).font(font_regular(12.5)).color(FAINT))
             .font(font_regular(13.0))
             .text_color(TEXT)
@@ -1021,10 +1070,21 @@ pub fn text_field_title(ui: &mut Ui, value: &mut String, hint: &str, width: f32)
 
 /// Styled single-line password input (masked characters).
 pub fn password_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
+    password_field_state(ui, value, hint, width, false)
+}
+
+/// Password input with an optional invalid (red border) state.
+pub fn password_field_state(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    invalid: bool,
+) -> Response {
     let resp = ui.add(
         egui::TextEdit::singleline(value)
             .password(true)
-            .frame(field_frame())
+            .frame(field_frame_state(invalid))
             .hint_text(RichText::new(hint).font(font_regular(12.5)).color(FAINT))
             .font(font_regular(13.0))
             .text_color(TEXT)
@@ -1042,14 +1102,26 @@ pub fn password_field_toggle(
     width: f32,
     show: &mut bool,
 ) -> Response {
+    password_field_toggle_state(ui, value, hint, width, show, false)
+}
+
+/// Password field + show/hide toggle with an optional invalid state.
+pub fn password_field_toggle_state(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    show: &mut bool,
+    invalid: bool,
+) -> Response {
     let mut resp = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let fw = (width - 62.0).max(80.0);
         let r = if *show {
-            text_field(ui, value, hint, fw)
+            text_field_state(ui, value, hint, fw, invalid)
         } else {
-            password_field(ui, value, hint, fw)
+            password_field_state(ui, value, hint, fw, invalid)
         };
         let label = if *show { "Hide" } else { "Show" };
         let btn = paint_button(ui, label, BtnKind::Ghost, Some(56.0), 32.0, true)

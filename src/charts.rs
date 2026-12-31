@@ -316,7 +316,7 @@ pub fn equity_curve(
                 p.circle_filled(pos2(px, py), 3.2, line_main);
 
                 let w = 214.0;
-                let h = 62.0;
+                let h = 80.0;
                 let mut bx = px + 18.0;
                 if bx + w > rect.right() {
                     bx = (px - w - 18.0).max(rect.left());
@@ -349,6 +349,21 @@ pub fn equity_curve(
                     money_signed(pt.pnl, currency),
                     font_mono(11.0),
                     pnl_color(pt.pnl),
+                );
+                let delta = pt.pnl - if idx > 0 { points[idx - 1].pnl } else { 0.0 };
+                p.text(
+                    in_tip + vec2(12.0, 51.0),
+                    Align2::LEFT_TOP,
+                    "Δ P&L",
+                    font_regular(10.5),
+                    FAINT,
+                );
+                p.text(
+                    in_tip + vec2(w - 12.0, 49.0),
+                    Align2::RIGHT_TOP,
+                    money_signed(delta, currency),
+                    font_mono(11.0),
+                    pnl_color(delta),
                 );
             }
         }
@@ -477,17 +492,22 @@ pub fn calendar_grid(
         if is_today && cd.is_none() {
             p.rect_stroke(cell, radius, Stroke::new(1.4, with_alpha(ACCENT, 190)), StrokeKind::Inside);
         }
-        if let Some(hover) = resp.hover_pos() {
-            if cell.contains(hover) {
-                p.rect_stroke(
-                    cell,
-                    radius,
-                    Stroke::new(1.5, blend(ACCENT, Color32::WHITE, 0.2)),
-                    StrokeKind::Inside,
-                );
-                if let Some(c) = cd {
-                    tip = Some((key.clone(), c.clone()));
-                }
+        let is_hot = resp.hover_pos().map_or(false, |h| cell.contains(h));
+        let hot = anim_bool(ui.ctx(), ui.scope_id().with(("cal-hot", d)), is_hot, 0.12);
+        if hot > 0.01 {
+            p.rect_stroke(
+                cell,
+                radius,
+                Stroke::new(
+                    1.0 + 0.5 * hot,
+                    with_alpha(blend(ACCENT, Color32::WHITE, 0.2), (255.0 * hot) as u8),
+                ),
+                StrokeKind::Inside,
+            );
+        }
+        if is_hot {
+            if let Some(c) = cd {
+                tip = Some((key.clone(), c.clone()));
             }
         }
     }
@@ -528,13 +548,18 @@ pub fn calendar_grid(
 }
 
 /// Diverging horizontal bars for a breakdown dimension.
-pub fn breakdown_bars(ui: &mut Ui, rows: &[BreakdownRow], max_rows: usize, currency: &str) {
+pub fn breakdown_bars(
+    ui: &mut Ui,
+    rows: &[BreakdownRow],
+    max_rows: usize,
+    min_rows: usize,
+    currency: &str,
+) {
     let row_h = 29.0;
+    let slots = rows.len().min(max_rows).max(1).max(min_rows.min(max_rows));
     if rows.is_empty() {
-        let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), row_h * max_rows as f32),
-            Sense::hover(),
-        );
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h * slots as f32), Sense::hover());
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -550,8 +575,10 @@ pub fn breakdown_bars(ui: &mut Ui, rows: &[BreakdownRow], max_rows: usize, curre
         .map(|r| r.net_pnl.abs())
         .fold(0.0f64, f64::max)
         .max(1e-9);
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h * max_rows as f32), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), row_h * slots as f32),
+        Sense::hover(),
+    );
     let p = ui.painter_at(rect);
 
     let label_w = 92.0;

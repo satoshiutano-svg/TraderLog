@@ -114,7 +114,7 @@ fn summary_strip(ui: &mut Ui, s: &Summary, cur: &str) {
             Some(_) => blend(TEXT, RED, 0.65),
             None => MUTED,
         };
-        let items: [(&str, String, Color32, String); 6] = [
+        let items: [(&str, String, Color32, String, &str); 6] = [
             (
                 "NET P&L",
                 money_signed(s.net_pnl, cur),
@@ -123,30 +123,35 @@ fn summary_strip(ui: &mut Ui, s: &Summary, cur: &str) {
                     Some(v) => format!("{:+.2}% return", v * 100.0),
                     None => "no trades".into(),
                 },
+                "Net profit after commission, swap and fees. Return is measured against the starting balance.",
             ),
             (
                 "WIN RATE",
                 s.win_rate.map(pct).unwrap_or_else(|| "—".into()),
                 TEXT,
                 format!("{}W / {}L / {}BE", s.wins, s.losses, s.breakeven),
+                "Wins divided by wins plus losses. Breakeven trades are excluded.",
             ),
             (
                 "PROFIT FACTOR",
                 s.profit_factor.map(|v| format!("{:.2}", v)).unwrap_or_else(|| "—".into()),
                 pf_color,
                 "gross win / loss".into(),
+                "Gross profit divided by gross loss. Above 1.00 means the strategy is net positive.",
             ),
             (
                 "EXPECTANCY",
                 s.expectancy.map(|v| money_signed(v, cur)).unwrap_or_else(|| "—".into()),
                 pnl_color(s.expectancy.unwrap_or(0.0)),
                 "per trade".into(),
+                "Average net P&L per closed trade.",
             ),
             (
                 "AVG R",
                 s.avg_r.map(r_mult).unwrap_or_else(|| "—".into()),
                 pnl_color(s.avg_r.unwrap_or(0.0)),
                 "per trade".into(),
+                "Average R multiple across trades that have a stop loss.",
             ),
             (
                 "MAX DRAWDOWN",
@@ -156,22 +161,32 @@ fn summary_strip(ui: &mut Ui, s: &Summary, cur: &str) {
                     Some(v) => format!("{} of peak", pct(v)),
                     None => "no drawdown".into(),
                 },
+                "Largest peak-to-trough drop of the equity curve.",
             ),
         ];
 
-        let cols: usize = if inner_w >= 640.0 { 6 } else { 3 };
+        let cols: usize = if inner_w >= 860.0 { 6 } else { 3 };
         let rows = (items.len() + cols - 1) / cols;
         let cell_h = 66.0;
         let (rect, _) = ui.allocate_exact_size(vec2(inner_w, cell_h * rows as f32), Sense::hover());
         let p = ui.painter_at(rect);
         let col_w = rect.width() / cols as f32;
 
-        for (i, (label, value, col, sub)) in items.iter().enumerate() {
+        for (i, (label, value, col, sub, tip)) in items.iter().enumerate() {
             let r = i / cols;
             let c = i % cols;
             let x0 = rect.left() + col_w * c as f32;
             let y0 = rect.top() + cell_h * r as f32;
-
+            let cell_rect = egui::Rect::from_min_size(pos2(x0, y0), vec2(col_w, cell_h));
+            let resp = ui
+                .interact(cell_rect, ui.scope_id().with(("rep-stat", i)), Sense::hover())
+                .on_hover_cursor(egui::CursorIcon::Help)
+                .on_hover_ui(|ui| {
+                    ui.set_max_width(240.0);
+                    ui.label(RichText::new(*label).font(font_medium(11.5)).color(TEXT));
+                    ui.label(RichText::new(*tip).font(font_regular(11.5)).color(MUTED));
+                });
+            let _ = resp;
             if c > 0 {
                 p.line_segment(
                     [
@@ -190,14 +205,15 @@ fn summary_strip(ui: &mut Ui, s: &Summary, cur: &str) {
 
             let tx = x0 + if c == 0 { 2.0 } else { 16.0 };
             let max_w = (col_w - (if c == 0 { 2.0 } else { 16.0 }) - 12.0).max(24.0);
+            let label_txt = fit_text(&p, &tracked(label), font_medium(11.0), max_w);
             p.text(
                 pos2(tx, y0 + 13.0),
                 Align2::LEFT_CENTER,
-                tracked(label),
+                &label_txt,
                 font_medium(11.0),
                 FAINT,
             );
-            let fsize = fit_size(&p, value, font_mono, max_w, 20.0, 12.0);
+            let fsize = fit_size(&p, value, font_mono, max_w, 20.0, 13.0);
             p.text(
                 pos2(tx, y0 + 36.0),
                 Align2::LEFT_CENTER,
@@ -383,6 +399,8 @@ fn overview_tab(ui: &mut Ui, app: &App, cur: &str, avail: f32) {
 
     let syms = breakdown(&app.filtered, Dim::Symbol, tz);
     let setups = breakdown(&app.filtered, Dim::Setup, tz);
+    // Share one row count so both cards stay level without padding empty rows.
+    let slots = syms.len().max(setups.len()).clamp(1, 5);
 
     paired(
         ui,
@@ -393,7 +411,7 @@ fn overview_tab(ui: &mut Ui, app: &App, cur: &str, avail: f32) {
                 section_title(ui, "Top symbols");
                 helper_text(ui, "Net P&L by symbol");
                 ui.add_space(SP8);
-                charts::breakdown_bars(ui, &syms, 5, cur);
+                charts::breakdown_bars(ui, &syms, 5, slots, cur);
             });
         },
         |ui, w| {
@@ -401,7 +419,7 @@ fn overview_tab(ui: &mut Ui, app: &App, cur: &str, avail: f32) {
                 section_title(ui, "Top setups");
                 helper_text(ui, "Net P&L by setup");
                 ui.add_space(SP8);
-                charts::breakdown_bars(ui, &setups, 5, cur);
+                charts::breakdown_bars(ui, &setups, 5, slots, cur);
             });
         },
     );
@@ -519,7 +537,7 @@ fn breakdowns_tab(ui: &mut Ui, app: &App, cur: &str, avail: f32) {
                 section_title(ui, "Net P&L by symbol");
                 helper_text(ui, "Best and worst symbols in this period");
                 ui.add_space(SP8);
-                charts::breakdown_bars(ui, &sym, 6, cur);
+                charts::breakdown_bars(ui, &sym, 6, 1, cur);
             });
         },
         |ui, w| {
@@ -527,7 +545,7 @@ fn breakdowns_tab(ui: &mut Ui, app: &App, cur: &str, avail: f32) {
                 section_title(ui, "Net P&L by setup");
                 helper_text(ui, "Best and worst setups in this period");
                 ui.add_space(SP8);
-                charts::breakdown_bars(ui, &setup, 6, cur);
+                charts::breakdown_bars(ui, &setup, 6, 1, cur);
             });
         },
     );

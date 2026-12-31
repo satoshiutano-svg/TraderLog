@@ -4,7 +4,7 @@
 //! Design rules: flat 1px borders, 10px card radius, 6px control radius, one accent,
 //! green/red reserved for P&L + status, yellow for connecting / warnings.
 
-use crate::app::{App, Page};
+use crate::app::App;
 use crate::live_worker::LiveState;
 use crate::metrics;
 use crate::mt5;
@@ -16,15 +16,22 @@ use eframe::egui::{
 use std::path::{Path, PathBuf};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
-    let linked_active = app.is_linked();
+    let mut add_clicked = false;
 
     theme::page_header(
         ui,
         "Data",
         "Accounts",
         "Live MT5 sync, imports and folder sync.",
-        |_ui| {},
+        |ui| {
+            if soft_button(ui, "Add account", ACCENT).clicked() {
+                add_clicked = true;
+            }
+        },
     );
+    if add_clicked {
+        app.open_add_account();
+    }
     ui.add_space(14.0);
 
     let mut scroll = egui::ScrollArea::vertical()
@@ -45,20 +52,38 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.set_width(col_w);
                 ui.spacing_mut().item_spacing.y = 0.0;
 
-                if app.accounts.is_empty() {
+                let linked_active = app.is_linked();
+                let n_accounts = app.accounts.len();
+                let editing_conn = app.conn_show_form;
+
+                if n_accounts == 0 {
                     no_account_card(app, ui, col_w);
                     ui.add_space(12.0);
-                }
-
-                if linked_active {
+                    if editing_conn {
+                        connection_card(app, ui, col_w, false);
+                        ui.add_space(12.0);
+                    }
+                } else if linked_active {
                     live_card(app, ui, col_w);
                     ui.add_space(12.0);
-                    connection_card(app, ui, col_w, true);
+                    if editing_conn {
+                        connection_card(app, ui, col_w, true);
+                        ui.add_space(12.0);
+                    }
                 } else {
-                    connection_card(app, ui, col_w, false);
+                    unlinked_card(app, ui, col_w);
+                    ui.add_space(12.0);
+                    if editing_conn {
+                        connection_card(app, ui, col_w, false);
+                        ui.add_space(12.0);
+                    }
                 }
 
-                ui.add_space(12.0);
+                if n_accounts >= 2 {
+                    accounts_list(app, ui, col_w);
+                    ui.add_space(12.0);
+                }
+
                 advanced_section(app, ui, col_w);
                 ui.add_space(24.0);
             });
@@ -88,7 +113,7 @@ fn no_account_card(app: &mut App, ui: &mut Ui, w: f32) {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Connect an MT5 account below, or add one by hand to start journaling.",
+                            "Connect an MT5 account live, or add one by hand to start journaling.",
                         )
                         .font(font_regular(12.0))
                         .color(MUTED),
@@ -97,13 +122,181 @@ fn no_account_card(app: &mut App, ui: &mut Ui, w: f32) {
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if soft_button(ui, "Add account manually", ACCENT).clicked() {
+                if soft_button(ui, "Add account", ACCENT).clicked() {
                     app.open_add_account();
-                    app.page = Page::Settings;
                 }
             });
         });
     });
+}
+
+// ---------- unlinked account call-to-action ----------
+
+fn unlinked_card(app: &mut App, ui: &mut Ui, w: f32) {
+    let acc = app.active_account().cloned();
+    let mut connect = false;
+    card_col(ui, w, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let (tile, _) = ui.allocate_exact_size(Vec2::new(36.0, 36.0), Sense::hover());
+            let p = ui.painter_at(tile);
+            p.rect_filled(tile, CornerRadius::same(R_CTRL), SURFACE_2);
+            p.rect_stroke(
+                tile,
+                CornerRadius::same(R_CTRL),
+                Stroke::new(1.0, BORDER),
+                StrokeKind::Inside,
+            );
+            theme::icon(&p, tile.center(), Icon::Sync, MUTED);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(
+                    RichText::new("Live MT5 sync is off")
+                        .font(font_medium(13.5))
+                        .color(TEXT),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "This account is tracked locally. Connect it to pull balance and trades automatically.",
+                        )
+                        .font(font_regular(12.0))
+                        .color(MUTED),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if soft_button(ui, "Connect live", ACCENT).clicked() {
+                    connect = true;
+                }
+            });
+        });
+    });
+    if connect {
+        app.conn_show_form = true;
+        app.conn_error.clear();
+        app.conn_err_field = 0;
+        app.conn_password.clear();
+        if let Some(a) = acc {
+            if app.conn_login.trim().is_empty() {
+                app.conn_login = a.login;
+            }
+            if app.conn_server.trim().is_empty() {
+                app.conn_server = a.server;
+            }
+        }
+    }
+}
+
+// ---------- all accounts list (2+ accounts) ----------
+
+fn accounts_list(app: &mut App, ui: &mut Ui, w: f32) {
+    let counts = app.db.account_trade_counts();
+    let accounts = app.accounts.clone();
+    let active = app.account_id;
+    let mut switch_to: Option<i64> = None;
+    let mut edit_id: Option<i64> = None;
+    let mut ask_delete: Option<i64> = None;
+
+    card_col(ui, w, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.horizontal(|ui| {
+            section_title(ui, "All accounts");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} account{}",
+                        accounts.len(),
+                        if accounts.len() == 1 { "" } else { "s" }
+                    ))
+                    .font(font_mono(10.5))
+                    .color(FAINT),
+                );
+            });
+        });
+        ui.add_space(8.0);
+        for (i, a) in accounts.iter().enumerate() {
+            if i > 0 {
+                hline(ui);
+            }
+            let selected = a.id == active;
+            egui::Frame::new()
+                .fill(if selected {
+                    blend(SURFACE, ACCENT, 0.08)
+                } else {
+                    egui::Color32::TRANSPARENT
+                })
+                .corner_radius(CornerRadius::same(R_CTRL))
+                .inner_margin(egui::Margin::symmetric(8, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(
+                                    RichText::new(&a.name)
+                                        .font(font_medium(13.0))
+                                        .color(TEXT),
+                                );
+                                if selected {
+                                    pill(ui, "ACTIVE", ACCENT, with_alpha(ACCENT, 26));
+                                }
+                                if a.is_demo {
+                                    pill(ui, "DEMO", YELLOW, with_alpha(YELLOW, 24));
+                                }
+                            });
+                            let mut parts: Vec<String> = Vec::new();
+                            if !a.login.trim().is_empty() {
+                                parts.push(format!("login {}", a.login.trim()));
+                            }
+                            if !a.server.trim().is_empty() {
+                                parts.push(a.server.trim().to_string());
+                            }
+                            if parts.is_empty() && !a.broker.trim().is_empty() {
+                                parts.push(a.broker.trim().to_string());
+                            }
+                            let n = counts.get(&a.id).copied().unwrap_or(0);
+                            parts.push(format!(
+                                "{} trade{}",
+                                n,
+                                if n == 1 { "" } else { "s" }
+                            ));
+                            parts.push(a.currency.clone());
+                            ui.label(
+                                RichText::new(parts.join("  ·  "))
+                                    .font(font_mono(10.5))
+                                    .color(FAINT),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if small_button(ui, "Delete", MUTED).clicked() {
+                                ask_delete = Some(a.id);
+                            }
+                            if small_button(ui, "Edit", MUTED).clicked() {
+                                edit_id = Some(a.id);
+                            }
+                            if !selected && small_button(ui, "Switch", ACCENT).clicked() {
+                                switch_to = Some(a.id);
+                            }
+                        });
+                    });
+                });
+        }
+    });
+
+    if let Some(id) = switch_to {
+        app.switch_account(id);
+    }
+    if let Some(id) = edit_id {
+        app.open_edit_account(id);
+    }
+    if let Some(id) = ask_delete {
+        app.confirm_delete_account = Some(id);
+    }
 }
 
 // ---------- live account card ----------
@@ -361,43 +554,17 @@ fn auth_failed_banner(ui: &mut Ui, server: &str) {
 // ---------- connect form / collapsed summary ----------
 
 fn connection_card(app: &mut App, ui: &mut Ui, w: f32, linked: bool) {
-    if linked && !app.conn_show_form {
-        let acc = app.active_account().cloned();
-        let server = acc
-            .as_ref()
-            .map(|a| a.server.trim().to_string())
-            .unwrap_or_default();
-        let login = acc
-            .as_ref()
-            .map(|a| a.login.trim().to_string())
-            .unwrap_or_default();
-        card_col(ui, w, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let (r, _) = ui.allocate_exact_size(Vec2::new(18.0, 22.0), Sense::hover());
-                theme::icon(ui.painter(), r.center(), Icon::Shield, MUTED);
-                ui.label(
-                    RichText::new("MT5 linked")
-                        .font(font_medium(12.5))
-                        .color(TEXT),
-                );
-                ui.label(
-                    RichText::new(format!("· {} · {}", server, login))
-                        .font(font_regular(12.5))
-                        .color(MUTED),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    pill(ui, "READ-ONLY", FAINT, SURFACE_2);
-                });
-            });
-        });
-        return;
-    }
-
     let state = app.live_state;
     card_col(ui, w, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
-        section_title(ui, "Connect your MT5 account");
+        section_title(
+            ui,
+            if linked {
+                "Update live connection"
+            } else {
+                "Connect your MT5 account"
+            },
+        );
         let helper = if linked {
             "Update the password or server for this account. Read-only — TraderLog can never place trades."
         } else {
@@ -417,11 +584,7 @@ fn connection_card(app: &mut App, ui: &mut Ui, w: f32, linked: bool) {
         }
         ui.add_space(4.0);
         let form_w = ui.available_width().clamp(260.0, 640.0);
-        let out = connect::connect_form(app, ui, form_w, "Connect", true);
-        // `cancelled` already closed the form inside connect_form.
-        if out.submitted && !out.cancelled && app.conn_error.is_empty() {
-            app.toast("MT5 account connected");
-        }
+        let _ = connect::connect_form(app, ui, form_w, "Connect", true);
     });
 }
 

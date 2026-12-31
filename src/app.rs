@@ -16,6 +16,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TradeSort {
+    Closed,
+    Symbol,
+    Pnl,
+    R,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Dashboard,
     Trades,
@@ -50,6 +58,9 @@ pub struct Toast {
 pub struct App {
     pub db: Db,
     pub page: Page,
+    /// egui time (seconds) when the current page was entered, for the fade+rise.
+    pub page_anim_start: Option<f64>,
+    pub page_anim_prev: Page,
     // global filter state
     pub period: Period,
     pub account_id: i64,
@@ -135,11 +146,25 @@ pub struct App {
     pub conn_name: String,
     pub conn_remember: bool,
     pub conn_error: String,
+    /// Which connect-form field the current error belongs to (0 none, 1 server, 2 login, 3 password).
+    pub conn_err_field: u8,
+    /// A connect submit is waiting for the live worker to finish signing in.
+    pub conn_pending: bool,
+    /// Request keyboard focus on the first invalid connect field on the next frame.
+    pub conn_focus_pending: bool,
+    /// Highlighted row in the broker-server suggestion list.
+    pub conn_sugg_idx: usize,
     pub conn_show_form: bool,
     pub conn_show_advanced: bool,
     // ---------- account manager ----------
     pub account_menu_open: bool,
+    /// Shared add/edit account modal is open.
     pub acc_form_open: bool,
+    /// Modal step: 0 choose (Connect live / Add manually), 1 connect form, 2 manual form.
+    pub add_modal_step: u8,
+    pub acc_form_err_field: u8,
+    /// Request keyboard focus on the first invalid manual-form field.
+    pub acc_focus_pending: bool,
     pub acc_form_id: i64,
     pub acc_form_name: String,
     pub acc_form_broker: String,
@@ -172,6 +197,10 @@ pub struct App {
     pub confirm_disconnect: bool,
     // trades filter + cached row indices
     pub t_period: Period,
+    pub t_sort: TradeSort,
+    pub t_sort_desc: bool,
+    /// Row index to reveal on the next Trades frame (keyboard navigation).
+    pub t_reveal: Option<usize>,
     trade_rows_cache: Vec<usize>,
     trade_cache_dirty: bool,
     // journal autosave
@@ -251,6 +280,8 @@ impl App {
         let mut app = App {
             db,
             page: Page::Dashboard,
+            page_anim_start: None,
+            page_anim_prev: Page::Dashboard,
             period: Period::Month,
             account_id,
             accounts,
@@ -326,10 +357,17 @@ impl App {
             conn_name: String::new(),
             conn_remember: true,
             conn_error: String::new(),
+            conn_err_field: 0,
+            conn_pending: false,
+            conn_focus_pending: false,
+            conn_sugg_idx: 0,
             conn_show_form: false,
             conn_show_advanced: false,
             account_menu_open: false,
             acc_form_open: false,
+            add_modal_step: 0,
+            acc_form_err_field: 0,
+            acc_focus_pending: false,
             acc_form_id: 0,
             acc_form_name: String::new(),
             acc_form_broker: String::new(),
@@ -358,6 +396,9 @@ impl App {
             confirm_clear_journal: false,
             confirm_disconnect: false,
             t_period: Period::All,
+            t_sort: TradeSort::Closed,
+            t_sort_desc: true,
+            t_reveal: None,
             trade_rows_cache: Vec::new(),
             trade_cache_dirty: true,
             j_dirty: false,
@@ -401,6 +442,10 @@ impl App {
             let v = v.trim();
             if v == "new" {
                 app.open_add_account();
+            } else if v == "connect" {
+                app.open_add_account_connect();
+            } else if v == "manual" {
+                app.open_add_account_manual();
             } else if let Ok(id) = v.parse::<i64>() {
                 app.open_edit_account(id);
             }
@@ -443,10 +488,10 @@ impl App {
             }
         }
         if std::env::var("TRADERLOG_CONN_OPEN").is_ok() {
-            app.conn_show_form = true;
+            app.open_add_account_connect();
         }
         if std::env::var("TRADERLOG_CONN_DEMO").is_ok() {
-            app.conn_show_form = true;
+            app.open_add_account_connect();
             if app.conn_server.trim().is_empty() {
                 app.conn_server = "fusion".into();
             }
@@ -462,6 +507,55 @@ impl App {
         }
         if let Ok(v) = std::env::var("TRADERLOG_CONN_SERVER") {
             app.conn_server = v;
+        }
+        if std::env::var("TRADERLOG_CONN_INLINE").is_ok() {
+            // Inline "Update live connection" card on the Accounts page.
+            app.conn_show_form = true;
+            if let Some(a) = app.active_account().cloned() {
+                app.conn_server = a.server.clone();
+                app.conn_login = a.login.clone();
+            }
+            app.conn_password = "demo-pass".into();
+        }
+        if let Ok(v) = std::env::var("TRADERLOG_CONN_ERROR") {
+            app.open_add_account_connect();
+            match v.trim() {
+                "server" => {
+                    app.conn_error = "Pick your broker's MT5 server".into();
+                    app.conn_err_field = 1;
+                }
+                "login" => {
+                    app.conn_login = "abc".into();
+                    app.conn_error = "Account number should be digits only".into();
+                    app.conn_err_field = 2;
+                }
+                _ => {
+                    app.conn_error = "Enter your investor password".into();
+                    app.conn_err_field = 3;
+                }
+            }
+        }
+        if let Ok(v) = std::env::var("TRADERLOG_ACC_ERROR") {
+            app.open_add_account_manual();
+            match v.trim() {
+                "currency" => {
+                    app.acc_form_name = "Exness Real".into();
+                    app.acc_form_currency = "US1".into();
+                    app.acc_form_error =
+                        "Currency should be a short code like USD or EUR".into();
+                    app.acc_form_err_field = 2;
+                }
+                "login" => {
+                    app.acc_form_name = "Exness Real".into();
+                    app.acc_form_login = "abc".into();
+                    app.acc_form_error = "MT5 login must be digits only".into();
+                    app.acc_form_err_field = 3;
+                }
+                _ => {
+                    app.acc_form_error = "Account name is required".into();
+                    app.acc_form_err_field = 1;
+                }
+            }
         }
         if let Ok(v) = std::env::var("TRADERLOG_CONN_LOGIN") {
             app.conn_login = v;
@@ -872,8 +966,32 @@ impl App {
         for m in msgs {
             match m {
                 LiveMsg::State { state, detail } => {
+                    let prev = self.live_state;
                     self.live_state = state;
                     self.live_detail = detail;
+                    if state == LiveState::AuthFailed && prev != LiveState::AuthFailed {
+                        if self.conn_pending {
+                            self.conn_pending = false;
+                            self.conn_err_field = 3;
+                            self.conn_focus_pending = true;
+                            self.conn_error =
+                                "Couldn't sign in — check your investor password".into();
+                        }
+                        self.toast_error("MT5 sign-in failed — check your investor password");
+                    } else if state == LiveState::Offline
+                        && prev != LiveState::Offline
+                        && self.conn_pending
+                    {
+                        self.conn_pending = false;
+                        self.conn_err_field = 0;
+                        self.conn_focus_pending = true;
+                        self.conn_error = if self.live_detail.trim().is_empty() {
+                            "Couldn't reach the MT5 server".into()
+                        } else {
+                            self.live_detail.clone()
+                        };
+                        self.toast_error("Couldn't reach the MT5 server");
+                    }
                 }
                 LiveMsg::Snapshot {
                     account,
@@ -890,6 +1008,15 @@ impl App {
             return;
         }
         let now = metrics::now_ms();
+        let deal_count = deals.len();
+        // Onboarding: show the real broker balance in the quick-setup step if the user
+        // has not typed their own number yet.
+        if self.onboard_open
+            && info.balance > 0.0
+            && (self.onboard_balance - 10_000.0).abs() < 0.005
+        {
+            self.onboard_balance = info.balance;
+        }
         self.live_got_snapshot = true;
         self.live_balance = info.balance;
         self.live_synced_at = now;
@@ -1001,10 +1128,48 @@ impl App {
             }
             self.recompute();
         }
+
+        // Finish a pending connect only once real data has arrived — that is the moment
+        // the account is actually usable, not when the button was clicked.
+        if self.conn_pending && id == self.account_id {
+            self.conn_pending = false;
+            self.conn_show_form = false;
+            self.conn_password.clear();
+            self.conn_server.clear();
+            self.conn_login.clear();
+            self.conn_name.clear();
+            self.conn_error.clear();
+            self.conn_err_field = 0;
+            if self.acc_form_open && self.add_modal_step == 1 {
+                self.acc_form_open = false;
+                self.add_modal_step = 0;
+            }
+            if self.page != Page::Sync {
+                self.page = Page::Sync;
+            }
+            let server = self
+                .active_account()
+                .map(|a| a.server.clone())
+                .unwrap_or_default();
+            let msg = if new_trades > 0 {
+                format!(
+                    "Connected to {server} · {} new trade{}",
+                    new_trades,
+                    if new_trades == 1 { "" } else { "s" }
+                )
+            } else {
+                format!("Connected to {server} · {deal_count} deals synced")
+            };
+            self.toast(msg);
+        }
     }
 
     /// Connect (or update) a live MT5 account from the Accounts page form.
-    pub fn connect_live(&mut self, ctx: &egui::Context) {
+    pub fn connect_live(&mut self, ctx: &egui::Context, keep_open: bool) {
+        if self.conn_pending {
+            return;
+        }
+        self.conn_sugg_idx = 0;
         let raw_server = self.conn_server.trim().to_string();
         let login = self
             .conn_login
@@ -1014,16 +1179,23 @@ impl App {
         let password = self.conn_password.clone();
         let raw_name = self.conn_name.trim().to_string();
         self.conn_error.clear();
+        self.conn_err_field = 0;
         if raw_server.is_empty() {
             self.conn_error = "Pick your broker's MT5 server".into();
+            self.conn_err_field = 1;
+            self.conn_focus_pending = true;
             return;
         }
         if login.is_empty() || !login.chars().all(|c| c.is_ascii_digit()) {
             self.conn_error = "Account number should be digits only".into();
+            self.conn_err_field = 2;
+            self.conn_focus_pending = true;
             return;
         }
         if password.is_empty() {
-            self.conn_error = "Enter your MT5 password (investor password works)".into();
+            self.conn_error = "Enter your investor password".into();
+            self.conn_err_field = 3;
+            self.conn_focus_pending = true;
             return;
         }
         let server = mt5_live::search_servers(&raw_server, 50)
@@ -1064,6 +1236,7 @@ impl App {
                     Ok(id) => id,
                     Err(e) => {
                         self.conn_error = format!("Could not save account: {e}");
+                        self.conn_err_field = 0;
                         return;
                     }
                 }
@@ -1080,12 +1253,8 @@ impl App {
             String::new()
         };
         self.live_passwords.insert(id, password);
-        self.conn_password.clear();
         self.conn_error.clear();
-        self.conn_server.clear();
-        self.conn_login.clear();
-        self.conn_name.clear();
-        self.conn_show_form = false;
+        self.conn_err_field = 0;
         if self.account_id == id {
             self.live_restart_pending = true;
         } else {
@@ -1093,6 +1262,19 @@ impl App {
         }
         self.restart_live(ctx);
         self.live_restart_pending = false;
+        if keep_open {
+            // Stay in the form while the worker signs in; drain_live closes it on the
+            // first snapshot, or surfaces the failure inline on this form.
+            self.conn_pending = true;
+            self.conn_show_form = true;
+        } else {
+            self.conn_pending = false;
+            self.conn_password.clear();
+            self.conn_server.clear();
+            self.conn_login.clear();
+            self.conn_name.clear();
+            self.conn_show_form = false;
+        }
         if !keyring_note.is_empty() {
             self.conn_error = keyring_note;
         }
@@ -1109,6 +1291,9 @@ impl App {
         self.live_state = LiveState::Offline;
         self.live_detail = "Disconnected".into();
         self.conn_show_form = false;
+        self.conn_pending = false;
+        self.conn_error.clear();
+        self.conn_err_field = 0;
     }
 
     /// Ask the worker for an immediate refresh (or open the form if we need a password).
@@ -1185,6 +1370,7 @@ impl App {
     pub fn open_add_account(&mut self) {
         self.account_menu_open = false;
         self.acc_form_open = true;
+        self.add_modal_step = 0;
         self.acc_form_id = 0;
         self.acc_form_name.clear();
         self.acc_form_broker.clear();
@@ -1194,13 +1380,38 @@ impl App {
         self.acc_form_balance = 1000.0;
         self.acc_form_demo = false;
         self.acc_form_error.clear();
+        self.acc_form_err_field = 0;
+        self.conn_server.clear();
+        self.conn_login.clear();
+        self.conn_password.clear();
+        self.conn_name.clear();
+        self.conn_error.clear();
+        self.conn_err_field = 0;
+        self.conn_pending = false;
+        self.conn_focus_pending = false;
+        self.conn_sugg_idx = 0;
+        self.acc_focus_pending = false;
+        self.conn_show_form = false;
         self.confirm_delete_account = None;
+    }
+
+    /// Open the account modal straight on the live-connect step.
+    pub fn open_add_account_connect(&mut self) {
+        self.open_add_account();
+        self.add_modal_step = 1;
+    }
+
+    /// Open the account modal straight on the manual form.
+    pub fn open_add_account_manual(&mut self) {
+        self.open_add_account();
+        self.add_modal_step = 2;
     }
 
     pub fn open_edit_account(&mut self, id: i64) {
         if let Some(a) = self.accounts.iter().find(|a| a.id == id).cloned() {
             self.account_menu_open = false;
             self.acc_form_open = true;
+            self.add_modal_step = 2;
             self.acc_form_id = a.id;
             self.acc_form_name = a.name;
             self.acc_form_broker = a.broker;
@@ -1210,20 +1421,35 @@ impl App {
             self.acc_form_balance = a.initial_balance;
             self.acc_form_demo = a.is_demo;
             self.acc_form_error.clear();
+            self.acc_form_err_field = 0;
             self.confirm_delete_account = None;
         }
     }
 
     pub fn cancel_account_form(&mut self) {
         self.acc_form_open = false;
+        self.add_modal_step = 0;
         self.acc_form_error.clear();
+        self.acc_form_err_field = 0;
+        self.acc_focus_pending = false;
+        self.conn_pending = false;
+        self.conn_error.clear();
+        self.conn_err_field = 0;
+        self.conn_focus_pending = false;
+        self.conn_sugg_idx = 0;
+        self.conn_show_form = false;
+        self.conn_password.clear();
     }
 
     pub fn save_account_form(&mut self) {
         let was_new = self.acc_form_id == 0;
         let name = self.acc_form_name.trim().to_string();
+        self.acc_form_error.clear();
+        self.acc_form_err_field = 0;
         if name.is_empty() {
             self.acc_form_error = "Account name is required".into();
+            self.acc_form_err_field = 1;
+            self.acc_focus_pending = true;
             return;
         }
         let mut cur = self.acc_form_currency.trim().to_ascii_uppercase();
@@ -1232,11 +1458,21 @@ impl App {
         }
         if !(2..=5).contains(&cur.len()) || !cur.chars().all(|c| c.is_ascii_alphabetic()) {
             self.acc_form_error = "Currency should be a short code like USD or EUR".into();
+            self.acc_form_err_field = 2;
+            self.acc_focus_pending = true;
             return;
         }
         let login = self.acc_form_login.trim().to_string();
         if !login.is_empty() && !login.chars().all(|c| c.is_ascii_digit()) {
             self.acc_form_error = "MT5 login must be digits only".into();
+            self.acc_form_err_field = 3;
+            self.acc_focus_pending = true;
+            return;
+        }
+        if !self.acc_form_balance.is_finite() || self.acc_form_balance < 0.0 {
+            self.acc_form_error = "Starting balance can't be negative".into();
+            self.acc_form_err_field = 4;
+            self.acc_focus_pending = true;
             return;
         }
         let acc = Account {
@@ -1258,7 +1494,9 @@ impl App {
             Ok(id) => {
                 self.accounts = self.db.load_accounts();
                 self.acc_form_open = false;
+                self.add_modal_step = 0;
                 self.acc_form_error.clear();
+                self.acc_form_err_field = 0;
                 self.settings_status = if was_new {
                     "Account created".into()
                 } else {
@@ -1266,7 +1504,11 @@ impl App {
                 };
                 if was_new {
                     self.switch_account(id);
-                } else if id == self.account_id {
+                    self.toast("Account added");
+                } else {
+                    self.toast("Account updated");
+                }
+                if !was_new && id == self.account_id {
                     if let Some(a) = self.accounts.iter().find(|a| a.id == id).cloned() {
                         self.initial_balance = a.initial_balance;
                         self.currency = theme::currency_symbol(&a.currency);
@@ -1289,6 +1531,7 @@ impl App {
                 self.confirm_delete_account = None;
                 if self.acc_form_id == id {
                     self.acc_form_open = false;
+                    self.add_modal_step = 0;
                 }
                 self.accounts = self.db.load_accounts();
                 self.settings_status = "Account deleted".into();
@@ -1522,7 +1765,39 @@ impl App {
                 })
                 .map(|(i, _)| i)
                 .collect();
-            idxs.sort_by_key(|&i| std::cmp::Reverse(self.trades[i].close_time));
+            let sort = self.t_sort;
+            let desc = self.t_sort_desc;
+            idxs.sort_by(|&a, &b| {
+                let ta = &self.trades[a];
+                let tb = &self.trades[b];
+                let asc = |o: std::cmp::Ordering| if desc { o.reverse() } else { o };
+                match sort {
+                    TradeSort::Closed => asc(ta.close_time.cmp(&tb.close_time)),
+                    TradeSort::Symbol => asc(
+                        ta.symbol
+                            .to_ascii_lowercase()
+                            .cmp(&tb.symbol.to_ascii_lowercase())
+                            .then(ta.close_time.cmp(&tb.close_time)),
+                    ),
+                    TradeSort::Pnl => asc(
+                        ta.pnl
+                            .partial_cmp(&tb.pnl)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then(ta.close_time.cmp(&tb.close_time)),
+                    ),
+                    TradeSort::R => match (ta.r_multiple, tb.r_multiple) {
+                        (Some(x), Some(y)) => asc(
+                            x.partial_cmp(&y)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                                .then(ta.close_time.cmp(&tb.close_time)),
+                        ),
+                        // Trades without a stop loss always stay at the bottom.
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => asc(ta.close_time.cmp(&tb.close_time)),
+                    },
+                }
+            });
             self.trade_rows_cache = idxs;
             self.trade_cache_dirty = false;
         }
@@ -1633,7 +1908,7 @@ impl App {
             },
             1 => {
                 let ctx = ctx.clone();
-                self.connect_live(&ctx);
+                self.connect_live(&ctx, false);
                 if self.conn_error.is_empty() {
                     self.onboard_step = 2;
                 } else {
@@ -2304,7 +2579,17 @@ impl App {
         if let Some(a) = &acc {
             // tiny live status dot (tooltip on the card explains it)
             let (_, dot_col) = self.live_badge();
-            p.circle_filled(egui::pos2(chev_x - 14.0, rect.top() + 17.5), 3.0, dot_col);
+            let breathing = self.is_linked()
+                && matches!(
+                    self.live_state,
+                    LiveState::Live | LiveState::Connecting | LiveState::Reconnecting
+                );
+            let k = theme::pulse(ui.ctx(), breathing);
+            p.circle_filled(
+                egui::pos2(chev_x - 14.0, rect.top() + 17.5),
+                3.0,
+                theme::with_alpha(dot_col, (255.0 * k) as u8),
+            );
 
             // balance, right aligned on the second row
             let total_pnl: f64 = self.trades.iter().map(|t| t.pnl).sum();
@@ -2480,7 +2765,6 @@ impl App {
         match action {
             Some(-1) => {
                 self.open_add_account();
-                self.page = Page::Settings;
             }
             Some(id) if id != active => self.switch_account(id),
             _ => {}
@@ -2539,6 +2823,9 @@ impl App {
 
     fn render_modals(&mut self, ctx: &egui::Context) {
         use theme::Confirm;
+        if self.acc_form_open {
+            views::account_modal::show(self, ctx);
+        }
         if self.confirm_reset {
             let r = theme::confirm_modal(
                 ctx,
@@ -2690,10 +2977,10 @@ impl App {
             return;
         }
         let mut dismiss: Option<usize> = None;
-        let toasts_snapshot: Vec<(String, ToastKind)> = self
+        let toasts_snapshot: Vec<(String, ToastKind, i64)> = self
             .toasts
             .iter()
-            .map(|t| (t.text.clone(), t.kind))
+            .map(|t| (t.text.clone(), t.kind, t.born_ms))
             .collect();
         egui::Area::new(egui::Id::unique("toasts"))
             .order(egui::Order::Foreground)
@@ -2701,31 +2988,49 @@ impl App {
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    for (i, (text, kind)) in toasts_snapshot.iter().enumerate().rev() {
+                    for (i, (text, kind, born)) in toasts_snapshot.iter().enumerate().rev() {
                         let (icon_kind, col) = match kind {
                             ToastKind::Success => (theme::Icon::Check, theme::GREEN),
                             ToastKind::Error => (theme::Icon::Warning, theme::RED),
                             ToastKind::Info => (theme::Icon::Spark, theme::ACCENT),
                         };
-                        let resp = egui::Frame::new()
-                            .fill(theme::SURFACE_3)
-                            .stroke(egui::Stroke::new(1.0, theme::BORDER_HI))
-                            .corner_radius(CornerRadius::same(theme::R_CARD))
-                            .inner_margin(egui::Margin::symmetric(12, 10))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    let (r, _) = ui
-                                        .allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
-                                    theme::icon(&ui.painter_at(r), r.center(), icon_kind, col);
-                                    ui.label(
-                                        RichText::new(text)
-                                            .font(theme::font_regular(12.5))
-                                            .color(theme::TEXT),
-                                    );
-                                });
+                        let age = (now - *born) as f32;
+                        let a_in = theme::ease_out((age / 160.0).clamp(0.0, 1.0));
+                        let a_out = theme::ease_out(((3200.0 - age) / 220.0).clamp(0.0, 1.0));
+                        let alpha = a_in.min(a_out);
+                        let rise = (1.0 - a_in) * 6.0;
+                        let resp = ui
+                            .scope(|ui| {
+                                ui.set_opacity(alpha);
+                                ui.add_space(rise);
+                                egui::Frame::new()
+                                    .fill(theme::SURFACE_3)
+                                    .stroke(egui::Stroke::new(1.0, theme::BORDER_HI))
+                                    .corner_radius(CornerRadius::same(theme::R_CARD))
+                                    .inner_margin(egui::Margin::symmetric(12, 10))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            let (r, _) = ui.allocate_exact_size(
+                                                egui::vec2(16.0, 16.0),
+                                                Sense::hover(),
+                                            );
+                                            theme::icon(
+                                                &ui.painter_at(r),
+                                                r.center(),
+                                                icon_kind,
+                                                col,
+                                            );
+                                            ui.label(
+                                                RichText::new(text)
+                                                    .font(theme::font_regular(12.5))
+                                                    .color(theme::TEXT),
+                                            );
+                                        });
+                                    })
+                                    .response
                             })
-                            .response;
+                            .inner;
                         if resp.interact(Sense::click()).clicked() {
                             dismiss = Some(i);
                         }
@@ -2762,8 +3067,47 @@ impl App {
             self.refresh_folder_stats();
             self.conn_show_form = false;
             self.conn_error.clear();
+            self.conn_err_field = 0;
+            self.conn_pending = false;
+            self.conn_focus_pending = false;
             self.live_restart_pending = true;
         }
+    }
+
+    /// Move the Trades selection by `delta` rows (J/K and arrow keys) and queue auto-scroll.
+    pub fn nav_trade(&mut self, delta: i32) {
+        let rows: Vec<usize> = self.trade_rows().to_vec();
+        if rows.is_empty() {
+            return;
+        }
+        let cur = self
+            .selected_trade
+            .and_then(|id| rows.iter().position(|&i| self.trades[i].id == id));
+        let next = match cur {
+            Some(i) => (i as i32 + delta).clamp(0, rows.len() as i32 - 1) as usize,
+            None => {
+                if delta > 0 {
+                    0
+                } else {
+                    rows.len() - 1
+                }
+            }
+        };
+        let id = self.trades[rows[next]].id;
+        self.select_trade(id);
+        self.t_reveal = Some(next);
+    }
+
+    /// Click on a Trades column header: same column flips direction, new column sorts.
+    pub fn toggle_trade_sort(&mut self, col: TradeSort) {
+        if self.t_sort == col {
+            self.t_sort_desc = !self.t_sort_desc;
+        } else {
+            self.t_sort = col;
+            self.t_sort_desc = !matches!(col, TradeSort::Symbol);
+        }
+        self.t_reveal = None;
+        self.invalidate_trades();
     }
 }
 
@@ -2793,6 +3137,7 @@ impl eframe::App for App {
         self.journal_tick(&ctx);
 
         let modal_open = self.onboard_open
+            || self.acc_form_open
             || self.confirm_reset
             || self.confirm_delete_account.is_some()
             || self.confirm_delete_trade.is_some()
@@ -2812,6 +3157,28 @@ impl eframe::App for App {
         {
             self.flush_journal();
             self.toast("Journal saved");
+        }
+
+        // Track page changes for the entrance fade+rise.
+        if self.page != self.page_anim_prev {
+            self.page_anim_prev = self.page;
+            self.page_anim_start = Some(ctx.input(|i| i.time));
+        }
+
+        // J/K and Up/Down step through the visible trade list.
+        if !modal_open
+            && self.page == Page::Trades
+            && !ctx.egui_wants_keyboard_input()
+        {
+            let down = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::J))
+                || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+            let up = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::K))
+                || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+            if down {
+                self.nav_trade(1);
+            } else if up {
+                self.nav_trade(-1);
+            }
         }
 
         // Ctrl/Cmd+1..6 switches pages (also works while typing in a field).
@@ -2864,19 +3231,37 @@ impl eframe::App for App {
         }
 
         self.sidebar(ui);
+        let (page_alpha, page_rise) = if let Some(start) = self.page_anim_start {
+            let now = ctx.input(|i| i.time);
+            let t = ((now - start) / 0.18) as f32;
+            if theme::reduce_motion() || t >= 1.0 {
+                self.page_anim_start = None;
+                (1.0, 0.0)
+            } else {
+                ctx.request_repaint();
+                let e = theme::ease_out(t);
+                (e, (1.0 - e) * 8.0)
+            }
+        } else {
+            (1.0, 0.0)
+        };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
                     .inner_margin(egui::Margin::symmetric(24, 20)),
             )
-            .show(ui, |ui| match self.page {
-                Page::Dashboard => views::dashboard::show(self, ui),
-                Page::Trades => views::trades::show(self, ui),
-                Page::Journal => views::journal::show(self, ui),
-                Page::Reports => views::reports::show(self, ui),
-                Page::Sync => views::sync::show(self, ui),
-                Page::Settings => views::settings::show(self, ui),
+            .show(ui, |ui| {
+                ui.add_space(page_rise);
+                ui.set_opacity(page_alpha);
+                match self.page {
+                    Page::Dashboard => views::dashboard::show(self, ui),
+                    Page::Trades => views::trades::show(self, ui),
+                    Page::Journal => views::journal::show(self, ui),
+                    Page::Reports => views::reports::show(self, ui),
+                    Page::Sync => views::sync::show(self, ui),
+                    Page::Settings => views::settings::show(self, ui),
+                }
             });
 
         if self.onboard_open {
@@ -2949,34 +3334,38 @@ fn sidebar_nav(
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::click());
     let hover = theme::anim_bool(ui.ctx(), resp.id.with("nav-hov"), resp.hovered(), 0.12);
+    let sel = theme::anim_bool(ui.ctx(), resp.id.with("nav-sel"), selected, 0.16);
     let p = ui.painter_at(rect);
     let r = CornerRadius::same(theme::R_CTRL);
-    if selected {
-        p.rect_filled(rect, r, theme::SURFACE);
-        p.rect_stroke(rect, r, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
-        // 3px accent bar on the left edge
+    let base = theme::blend(theme::SIDEBAR, theme::SURFACE, hover * 0.85);
+    let fill = theme::blend(base, theme::SURFACE, sel);
+    if sel > 0.01 || hover > 0.01 {
+        p.rect_filled(rect, r, fill);
+    }
+    if sel > 0.01 {
+        p.rect_stroke(
+            rect,
+            r,
+            egui::Stroke::new(1.0, theme::with_alpha(theme::BORDER, (sel * 255.0) as u8)),
+            egui::StrokeKind::Inside,
+        );
+        // 3px accent bar on the left edge, fading in with the selection.
         let bar = egui::Rect::from_min_size(
             egui::pos2(rect.left(), rect.top() + 8.0),
             egui::vec2(3.0, rect.height() - 16.0),
         );
-        p.rect_filled(bar, CornerRadius::same(2), theme::ACCENT);
-    } else if hover > 0.01 {
         p.rect_filled(
-            rect,
-            r,
-            theme::blend(theme::SIDEBAR, theme::SURFACE, hover * 0.85),
+            bar,
+            CornerRadius::same(2),
+            theme::with_alpha(theme::ACCENT, (sel * 255.0) as u8),
         );
     }
-    let icon_col = if selected {
-        theme::ACCENT
-    } else {
-        theme::blend(theme::FAINT, theme::TEXT, hover * 0.8)
-    };
-    let text_col = if selected {
-        theme::TEXT
-    } else {
-        theme::blend(theme::MUTED, theme::TEXT, hover)
-    };
+    let icon_col = theme::blend(
+        theme::blend(theme::FAINT, theme::TEXT, hover * 0.8),
+        theme::ACCENT,
+        sel,
+    );
+    let text_col = theme::blend(theme::blend(theme::MUTED, theme::TEXT, hover), theme::TEXT, sel);
     theme::icon(&p, egui::pos2(rect.left() + 22.0, rect.center().y), icon_kind, icon_col);
     p.text(
         egui::pos2(rect.left() + 40.0, rect.center().y),
@@ -2986,9 +3375,15 @@ fn sidebar_nav(
         text_col,
     );
     if let Some((t, col)) = trailing {
-        let c = if selected { col } else { theme::blend(col, theme::FAINT, 0.35) };
+        let c = theme::blend(theme::blend(col, theme::FAINT, 0.35), col, sel);
         if t.is_empty() {
-            p.circle_filled(egui::pos2(rect.right() - 14.0, rect.center().y), 3.0, c);
+            let live_dot = col == theme::GREEN || col == theme::YELLOW || col == theme::ACCENT;
+            let k = theme::pulse(ui.ctx(), live_dot);
+            p.circle_filled(
+                egui::pos2(rect.right() - 14.0, rect.center().y),
+                3.0,
+                theme::with_alpha(c, (255.0 * k) as u8),
+            );
         } else {
             let clipped = theme::fit_text(&p, t, theme::font_mono(9.6), 70.0);
             p.text(

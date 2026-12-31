@@ -1,3 +1,25 @@
+traderlog (0.1.2) unstable; urgency=medium
+
+  * Shared add-account modal: choose Connect MT5 live or Add manually from
+    the Accounts page, sidebar or Settings; inline Settings form removed.
+  * Accounts hub shows an All accounts list when 2+ accounts exist; the
+    redundant MT5 linked card is gone.
+  * Connect form: per-field validation with focus on the first invalid field,
+    keyboard navigation in server suggestions, Enter submits, pending
+    spinner, and connected/failed toasts driven by real live sync state.
+  * Manual account form validation (name, currency, login, balance) with
+    Enter to save and Esc to close.
+  * Responsive Reports summary strip (6 -> 3x2) and Trades filter bar with
+    a compact Filters popover and active filter chips.
+  * Journal two-line day rows, 4-per-row mood grid and taller notes.
+  * Motion polish: page fade+rise, sidebar/segmented tweens, toast
+    fade/rise/fade-out, animated hero/KPI values, breathing live dot,
+    equity tooltip delta P&L, calendar hover ease, dashed empty sparkline.
+  * Trades: sortable columns (Closed, Symbol, P&L, R) and J/K / arrow-key
+    trade navigation with auto-scroll.
+
+ -- Ulfat Khan <trader@local>  Thu, 31 Dec 2026 20:45:00 +0500
+
 traderlog (0.1.1) unstable; urgency=medium
 
   * UI 10X refresh: calmer graphite theme, compact journal, cleaner trades

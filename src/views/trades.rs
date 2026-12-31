@@ -1,11 +1,11 @@
 //! Trades page: single-row filter toolbar, virtualized table, detail panel + journal editor.
 
-use crate::app::{App, Page};
+use crate::app::{App, Page, TradeSort};
 use crate::model::*;
 use crate::theme::{self, *};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke,
-    StrokeKind, Ui,
+    self, pos2, vec2, Align2, Color32, CornerRadius, Layout, Margin, Rect, RichText, Sense, Shape,
+    Stroke, StrokeKind, Ui,
 };
 
 // ---------- page ----------
@@ -63,6 +63,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut filters_changed = false;
     let any_before = any_filter(app);
 
+    let wide = ui.available_width() >= 780.0;
     egui::Frame::new()
         .fill(SURFACE)
         .stroke(Stroke::new(1.0, BORDER))
@@ -70,77 +71,188 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                let resp = search_input(ui, &mut app.t_search, "Search…", 184.0);
-                focus_resp = Some(resp);
-                if app.t_search.contains('\n') {
-                    app.t_search = app.t_search.replace('\n', " ");
-                }
-
-                let mut sym = app.t_symbol.clone();
-                if filter_select(ui, "flt_symbol", 108.0, &mut sym, "Symbol", &syms, |s| s.clone()) {
-                    app.t_symbol = sym;
-                    filters_changed = true;
-                }
-
-                let results = [ResultKind::Win, ResultKind::Loss, ResultKind::Breakeven];
-                let mut res = app.t_result;
-                if filter_select(ui, "flt_result", 100.0, &mut res, "Result", &results, |r| {
-                    match r {
-                        ResultKind::Win => "Win".into(),
-                        ResultKind::Loss => "Loss".into(),
-                        ResultKind::Breakeven => "BE".into(),
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let results = [ResultKind::Win, ResultKind::Loss, ResultKind::Breakeven];
+            let sides = [Side::Long, Side::Short];
+            let periods: Vec<Period> = Period::ALL
+                .iter()
+                .copied()
+                .filter(|p| *p != Period::All)
+                .collect();
+            if app.t_search.contains('\n') {
+                app.t_search = app.t_search.replace('\n', " ");
+            }
+            if wide {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    let fixed = 108.0 + 100.0 + 92.0 + 108.0 + 84.0 + 6.0 * 6.0 + 30.0;
+                    let sw = (ui.available_width() - fixed).clamp(150.0, 360.0);
+                    let resp = search_input(ui, &mut app.t_search, "Search…", sw);
+                    focus_resp = Some(resp);
+                    let mut sym = app.t_symbol.clone();
+                    if filter_select(ui, "flt_symbol", 108.0, &mut sym, "Symbol", &syms, |s| s.clone()) {
+                        app.t_symbol = sym;
+                        filters_changed = true;
                     }
-                }) {
-                    app.t_result = res;
-                    filters_changed = true;
-                }
-
-                let sides = [Side::Long, Side::Short];
-                let mut side = app.t_side;
-                if filter_select(ui, "flt_side", 92.0, &mut side, "Side", &sides, |s| {
-                    match s {
-                        Side::Long => "Long".into(),
-                        Side::Short => "Short".into(),
+                    let mut res = app.t_result;
+                    if filter_select(ui, "flt_result", 100.0, &mut res, "Result", &results, |r| {
+                        match r {
+                            ResultKind::Win => "Win".into(),
+                            ResultKind::Loss => "Loss".into(),
+                            ResultKind::Breakeven => "BE".into(),
+                        }
+                    }) {
+                        app.t_result = res;
+                        filters_changed = true;
                     }
-                }) {
-                    app.t_side = side;
-                    filters_changed = true;
-                }
-
-                let mut setup = app.t_setup.clone();
-                if filter_select(ui, "flt_setup", 108.0, &mut setup, "Setup", &setups, |s| {
-                    s.clone()
-                }) {
-                    app.t_setup = setup;
-                    filters_changed = true;
-                }
-
-                let periods: Vec<Period> = Period::ALL
-                    .iter()
-                    .copied()
-                    .filter(|p| *p != Period::All)
-                    .collect();
-                let mut per = if app.t_period == Period::All {
-                    None
-                } else {
-                    Some(app.t_period)
-                };
-                if filter_select(ui, "flt_period", 84.0, &mut per, "All time", &periods, |p| {
-                    p.label().to_string()
-                }) {
-                    app.t_period = per.unwrap_or(Period::All);
-                    filters_changed = true;
-                }
-
-                if any_before || filters_changed {
-                    if icon_button(ui, Icon::Refresh, "Reset filters").clicked() {
+                    let mut side = app.t_side;
+                    if filter_select(ui, "flt_side", 92.0, &mut side, "Side", &sides, |s| {
+                        match s {
+                            Side::Long => "Long".into(),
+                            Side::Short => "Short".into(),
+                        }
+                    }) {
+                        app.t_side = side;
+                        filters_changed = true;
+                    }
+                    let mut setup = app.t_setup.clone();
+                    if filter_select(ui, "flt_setup", 108.0, &mut setup, "Setup", &setups, |s| {
+                        s.clone()
+                    }) {
+                        app.t_setup = setup;
+                        filters_changed = true;
+                    }
+                    let mut per = if app.t_period == Period::All { None } else { Some(app.t_period) };
+                    if filter_select(ui, "flt_period", 84.0, &mut per, "All time", &periods, |p| {
+                        p.label().to_string()
+                    }) {
+                        app.t_period = per.unwrap_or(Period::All);
+                        filters_changed = true;
+                    }
+                    if any_before
+                        && icon_button(ui, Icon::Refresh, "Reset filters").clicked()
+                    {
                         clear_filters(app);
                         filters_changed = true;
                     }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    let period_w = 104.0;
+                    let filters_w = 104.0;
+                    let sw = (ui.available_width() - period_w - filters_w - 14.0).max(120.0);
+                    let resp = search_input(ui, &mut app.t_search, "Search…", sw);
+                    focus_resp = Some(resp);
+                    let mut per = if app.t_period == Period::All { None } else { Some(app.t_period) };
+                    if filter_select(ui, "flt_period_n", period_w, &mut per, "All time", &periods, |p| {
+                        p.label().to_string()
+                    }) {
+                        app.t_period = per.unwrap_or(Period::All);
+                        filters_changed = true;
+                    }
+                    let n_active = active_filter_count(app);
+                    let label = if n_active > 0 {
+                        format!("Filters · {n_active}")
+                    } else {
+                        "Filters".to_string()
+                    };
+                    let btn = soft_button_sized(
+                        ui,
+                        &label,
+                        if n_active > 0 { ACCENT } else { MUTED },
+                        filters_w,
+                        34.0,
+                        true,
+                    )
+                    .on_hover_text("Symbol, result, side and setup filters");
+                    let _ = egui::Popup::from_toggle_button_response(&btn)
+                        .gap(6.0)
+                        .width(236.0)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
+                            field_label(ui, "Symbol");
+                            let mut sym = app.t_symbol.clone();
+                            if filter_select(ui, "flt_symbol_n", 212.0, &mut sym, "All symbols", &syms, |s| s.clone()) {
+                                app.t_symbol = sym;
+                                filters_changed = true;
+                            }
+                            field_label(ui, "Result");
+                            let mut res = app.t_result;
+                            if filter_select(ui, "flt_result_n", 212.0, &mut res, "All results", &results, |r| {
+                                match r {
+                                    ResultKind::Win => "Win".into(),
+                                    ResultKind::Loss => "Loss".into(),
+                                    ResultKind::Breakeven => "BE".into(),
+                                }
+                            }) {
+                                app.t_result = res;
+                                filters_changed = true;
+                            }
+                            field_label(ui, "Side");
+                            let mut side = app.t_side;
+                            if filter_select(ui, "flt_side_n", 212.0, &mut side, "Long & short", &sides, |s| {
+                                match s {
+                                    Side::Long => "Long".into(),
+                                    Side::Short => "Short".into(),
+                                }
+                            }) {
+                                app.t_side = side;
+                                filters_changed = true;
+                            }
+                            field_label(ui, "Setup");
+                            let mut setup = app.t_setup.clone();
+                            if filter_select(ui, "flt_setup_n", 212.0, &mut setup, "All setups", &setups, |s| s.clone()) {
+                                app.t_setup = setup;
+                                filters_changed = true;
+                            }
+                        });
+                });
+                if active_filter_count(app) > 0 {
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        if let Some(s) = app.t_symbol.clone() {
+                            if chip(ui, &format!("Symbol: {s}  ×"), true, ACCENT).clicked() {
+                                app.t_symbol = None;
+                                filters_changed = true;
+                            }
+                        }
+                        if let Some(r) = app.t_result {
+                            let lbl = match r {
+                                ResultKind::Win => "Win",
+                                ResultKind::Loss => "Loss",
+                                ResultKind::Breakeven => "BE",
+                            };
+                            if chip(ui, &format!("Result: {lbl}  ×"), true, ACCENT).clicked() {
+                                app.t_result = None;
+                                filters_changed = true;
+                            }
+                        }
+                        if let Some(s) = app.t_side {
+                            let lbl = match s {
+                                Side::Long => "Long",
+                                Side::Short => "Short",
+                            };
+                            if chip(ui, &format!("Side: {lbl}  ×"), true, ACCENT).clicked() {
+                                app.t_side = None;
+                                filters_changed = true;
+                            }
+                        }
+                        if let Some(s) = app.t_setup.clone() {
+                            if chip(ui, &format!("Setup: {s}  ×"), true, ACCENT).clicked() {
+                                app.t_setup = None;
+                                filters_changed = true;
+                            }
+                        }
+                        if ghost_button(ui, "Clear all").clicked() {
+                            clear_filters(app);
+                            filters_changed = true;
+                        }
+                    });
                 }
-            });
+            }
         });
     if filters_changed {
         app.invalidate_trades();
@@ -178,6 +290,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let tz = app.tz_offset_mins;
     let mut clicked: Option<i64> = None;
     let mut reset_from_table = false;
+    let mut sort_click: Option<TradeSort> = None;
 
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
@@ -188,7 +301,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 |ui| {
                     card_col_h(ui, table_w, full_h, |ui| {
                         let inner_w = ui.available_width();
-                        paint_header(ui, inner_w);
+                        if let Some(col) =
+                            paint_header(ui, inner_w, app.t_sort, app.t_sort_desc)
+                        {
+                            sort_click = Some(col);
+                        }
                         ui.add_space(2.0);
                         if idxs.is_empty() {
                             ui.add_space(44.0);
@@ -227,7 +344,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                 .id_salt("trades_scroll")
                                 .max_height(scroll_h)
                                 .auto_shrink([false, false]);
-                            if let Ok(v) = std::env::var("TRADERLOG_SCROLL") {
+                            if let Some(row) = app.t_reveal.take() {
+                                // Keep the newly selected row roughly centered in the table.
+                                let row = row.min(idxs.len().saturating_sub(1));
+                                let off =
+                                    (row as f32 * 38.0 - scroll_h * 0.5 + 19.0).max(0.0);
+                                scroll = scroll.vertical_scroll_offset(off);
+                            } else if let Ok(v) = std::env::var("TRADERLOG_SCROLL") {
                                 if let Ok(off) = v.trim().parse::<f32>() {
                                     scroll = scroll.vertical_scroll_offset(off);
                                 }
@@ -263,6 +386,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if reset_from_table {
         clear_filters(app);
     }
+    if let Some(col) = sort_click {
+        app.toggle_trade_sort(col);
+    }
     if let Some(id) = clicked {
         if app.selected_trade == Some(id) {
             app.selected_trade = None;
@@ -289,6 +415,19 @@ fn clear_filters(app: &mut App) {
     app.t_setup = None;
     app.t_period = Period::All;
     app.invalidate_trades();
+}
+
+/// Number of active dropdown filters (search and period are shown separately).
+fn active_filter_count(app: &App) -> usize {
+    [
+        app.t_symbol.is_some(),
+        app.t_result.is_some(),
+        app.t_side.is_some(),
+        app.t_setup.is_some(),
+    ]
+    .iter()
+    .filter(|b| **b)
+    .count()
 }
 
 /// Toolbar search input with a leading search icon and focus ring.
@@ -443,17 +582,30 @@ fn cols_for(w: f32) -> TableCols {
     c
 }
 
-fn paint_header(ui: &mut Ui, w: f32) {
+fn paint_header(ui: &mut Ui, w: f32, sort: TradeSort, desc: bool) -> Option<TradeSort> {
     let c = cols_for(w);
     let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
     let p = ui.painter_at(rect);
     let cy = rect.center().y;
     let f = font_medium(10.0);
     let col = FAINT;
+    let mut clicked: Option<TradeSort> = None;
     let mut x = rect.left() + ROW_PAD + DOT_COL;
-    p.text(pos2(x, cy), Align2::LEFT_CENTER, tracked("Closed"), f.clone(), col);
+    let r_closed = Rect::from_min_max(
+        pos2(x - 4.0, rect.top()),
+        pos2(x + COL_TIME - 6.0, rect.bottom()),
+    );
+    if sort_cell(ui, &p, r_closed, "Closed", false, TradeSort::Closed, sort, desc) {
+        clicked = Some(TradeSort::Closed);
+    }
     x += COL_TIME;
-    p.text(pos2(x, cy), Align2::LEFT_CENTER, tracked("Symbol"), f.clone(), col);
+    let r_sym = Rect::from_min_max(
+        pos2(x - 4.0, rect.top()),
+        pos2(x + COL_SYMBOL - 4.0, rect.bottom()),
+    );
+    if sort_cell(ui, &p, r_sym, "Symbol", false, TradeSort::Symbol, sort, desc) {
+        clicked = Some(TradeSort::Symbol);
+    }
     x += COL_SYMBOL;
     p.text(pos2(x, cy), Align2::LEFT_CENTER, tracked("Side"), f.clone(), col);
     if c.show_setup {
@@ -467,10 +619,16 @@ fn paint_header(ui: &mut Ui, w: f32) {
     }
 
     let mut xr = rect.right() - ROW_PAD;
-    p.text(pos2(xr, cy), Align2::RIGHT_CENTER, tracked("P&L"), f.clone(), col);
+    let r_pnl = Rect::from_min_max(pos2(xr - c.pnl_w, rect.top()), pos2(xr, rect.bottom()));
+    if sort_cell(ui, &p, r_pnl, "P&L", true, TradeSort::Pnl, sort, desc) {
+        clicked = Some(TradeSort::Pnl);
+    }
     xr -= c.pnl_w;
     if c.show_r {
-        p.text(pos2(xr, cy), Align2::RIGHT_CENTER, tracked("R"), f.clone(), col);
+        let r_r = Rect::from_min_max(pos2(xr - c.r_w, rect.top()), pos2(xr, rect.bottom()));
+        if sort_cell(ui, &p, r_r, "R", true, TradeSort::R, sort, desc) {
+            clicked = Some(TradeSort::R);
+        }
         xr -= c.r_w;
     }
     if c.show_hold {
@@ -495,6 +653,73 @@ fn paint_header(ui: &mut Ui, w: f32) {
         ],
         Stroke::new(1.0, with_alpha(BORDER, 200)),
     );
+    clicked
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sort_cell(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    align_right: bool,
+    key: TradeSort,
+    cur: TradeSort,
+    desc: bool,
+) -> bool {
+    let active = key == cur;
+    let resp = ui.interact(rect, ui.scope_id().with(("th", key as u8)), Sense::click());
+    let hover = anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    let col = if active {
+        TEXT
+    } else {
+        blend(FAINT, TEXT, hover)
+    };
+    let g = p.layout_no_wrap(tracked(label), font_medium(10.0), col);
+    let cy = rect.center().y;
+    let arrow_w = if active { 11.0 } else { 0.0 };
+    let x = if align_right {
+        rect.right() - g.size().x - arrow_w
+    } else {
+        rect.left()
+    };
+    p.galley(pos2(x, cy - g.size().y / 2.0), g, col);
+    if active {
+        let cx = if align_right {
+            rect.right() - 4.0
+        } else {
+            x + p
+                .layout_no_wrap(tracked(label), font_medium(10.0), col)
+                .size()
+                .x
+                + 10.0
+        };
+        let tri = if desc {
+            vec![
+                pos2(cx - 3.0, cy - 1.5),
+                pos2(cx + 3.0, cy - 1.5),
+                pos2(cx, cy + 2.5),
+            ]
+        } else {
+            vec![
+                pos2(cx - 3.0, cy + 1.5),
+                pos2(cx + 3.0, cy + 1.5),
+                pos2(cx, cy - 2.5),
+            ]
+        };
+        p.add(Shape::convex_polygon(tri, col, Stroke::NONE));
+    }
+    let clicked = resp.clicked();
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "Sort by {label}{}",
+            if active {
+                if desc { " (descending)" } else { " (ascending)" }
+            } else {
+                ""
+            }
+        ));
+    clicked
 }
 
 fn paint_row(ui: &mut Ui, t: &Trade, tz: i32, cur: &str, selected: bool, w: f32) -> egui::Response {

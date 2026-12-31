@@ -81,8 +81,8 @@ Or use the helper scripts:
 ### Install on Linux (.deb)
 
 ```bash
-./package-deb.sh                                    # icons + release build + dist/traderlog_0.1.1_amd64.deb
-sudo apt install ./dist/traderlog_0.1.1_amd64.deb   # binary, icon, menu entry, AppStream metadata
+./package-deb.sh                                    # icons + release build + dist/traderlog_0.1.2_amd64.deb
+sudo apt install ./dist/traderlog_0.1.2_amd64.deb   # binary, icon, menu entry, AppStream metadata
 gtk-launch traderlog                                # or pick TraderLog in Applications
 ```
 

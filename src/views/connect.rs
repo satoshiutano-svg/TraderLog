@@ -1,4 +1,4 @@
-//! Shared MT5 connect form (Accounts page + onboarding wizard).
+//! Shared MT5 connect form (Accounts page, account modal + onboarding wizard).
 
 use crate::app::App;
 use crate::theme::*;
@@ -11,14 +11,27 @@ pub struct ConnectOutcome {
 
 /// Inline live-sync progress line: dot + status text ("Connecting to FusionMarkets-Live…").
 pub fn live_progress(app: &App, ui: &mut Ui) {
-    let (_, col) = app.live_badge();
+    let (label, col) = app.live_badge();
     let text = app.live_status_text();
+    let breathing = matches!(
+        label,
+        "LIVE" | "SYNCING" | "CONNECTING"
+    );
+    let k = pulse(ui.ctx(), breathing);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 3.0, col);
+        ui.painter().circle_filled(
+            rect.center(),
+            3.0,
+            with_alpha(col, (255.0 * k) as u8),
+        );
         ui.label(RichText::new(text).font(font_regular(12.0)).color(col));
     });
+}
+
+fn field_error(ui: &mut Ui, msg: &str) {
+    ui.label(RichText::new(msg).font(font_regular(11.0)).color(RED));
 }
 
 /// Broker server live search + account number + password + name + remember + helper/error + Connect.
@@ -38,17 +51,27 @@ pub fn connect_form(
     let mut want_connect = false;
     let mut cancel = false;
     let w = width.max(260.0);
+    let err_field = app.conn_err_field;
+    let err_msg = app.conn_error.clone();
+    let mut resp_server: Option<egui::Response> = None;
+    let mut resp_login: Option<egui::Response> = None;
+    let mut resp_pass: Option<egui::Response> = None;
 
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
 
         field_label(ui, "Broker server");
-        let resp = text_field(
+        let resp = text_field_state(
             ui,
             &mut app.conn_server,
             "Type to search: Fusion, Exness, IC Markets…",
             w,
+            err_field == 1,
         );
+        resp_server = Some(resp.clone());
+        if err_field == 1 && !err_msg.is_empty() {
+            field_error(ui, &err_msg);
+        }
         let focused = resp.has_focus();
         let q = app.conn_server.trim().to_string();
         if q.is_empty() {
@@ -63,6 +86,28 @@ pub fn connect_form(
                 .cloned()
                 .collect();
             if !suggestions.is_empty() && (focused || !exact) {
+                // Keyboard navigation: Up/Down moves the highlight, Enter picks it.
+                let len = suggestions.len();
+                let intercept = focused && !exact;
+                let mut idx = app.conn_sugg_idx.min(len - 1);
+                if intercept {
+                    if ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                    }) {
+                        idx = (idx + 1) % len;
+                        app.conn_sugg_idx = idx;
+                    }
+                    if ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
+                    }) {
+                        idx = if idx == 0 { len - 1 } else { idx - 1 };
+                        app.conn_sugg_idx = idx;
+                    }
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                    {
+                        pick_server = Some(suggestions[idx].clone());
+                    }
+                }
                 // Live-search dropdown
                 egui::Frame::new()
                     .fill(SURFACE_2)
@@ -77,8 +122,9 @@ pub fn connect_form(
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
-                                for h in &suggestions {
-                                    if select_row(ui, h, false, (w - 16.0).max(120.0)).clicked() {
+                                for (i, h) in suggestions.iter().enumerate() {
+                                    let sel = intercept && i == idx;
+                                    if select_row(ui, h, sel, (w - 16.0).max(120.0)).clicked() {
                                         pick_server = Some(h.clone());
                                     }
                                 }
@@ -102,34 +148,62 @@ pub fn connect_form(
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 5.0;
                     field_label(ui, "MT5 account");
-                    text_field(ui, &mut app.conn_login, "e.g. 50123456", login_w);
+                    let r = text_field_state(
+                        ui,
+                        &mut app.conn_login,
+                        "e.g. 50123456",
+                        login_w,
+                        err_field == 2,
+                    );
+                    resp_login = Some(r);
+                    if err_field == 2 && !err_msg.is_empty() {
+                        field_error(ui, &err_msg);
+                    }
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 5.0;
                     field_label(ui, "Investor password");
-                    let shown = app.conn_show_pw;
-                    let r = password_field_toggle(
+                    let r = password_field_toggle_state(
                         ui,
                         &mut app.conn_password,
                         "read-only password",
                         pass_w,
                         &mut app.conn_show_pw,
+                        err_field == 3,
                     );
-                    let _ = (shown, r);
+                    resp_pass = Some(r);
+                    if err_field == 3 && !err_msg.is_empty() {
+                        field_error(ui, &err_msg);
+                    }
                 });
             });
         } else {
             field_label(ui, "MT5 account");
-            text_field(ui, &mut app.conn_login, "e.g. 50123456", w);
+            let r = text_field_state(
+                ui,
+                &mut app.conn_login,
+                "e.g. 50123456",
+                w,
+                err_field == 2,
+            );
+            resp_login = Some(r);
+            if err_field == 2 && !err_msg.is_empty() {
+                field_error(ui, &err_msg);
+            }
             ui.add_space(2.0);
             field_label(ui, "Investor password");
-            password_field_toggle(
+            let r = password_field_toggle_state(
                 ui,
                 &mut app.conn_password,
                 "read-only password",
                 w,
                 &mut app.conn_show_pw,
+                err_field == 3,
             );
+            resp_pass = Some(r);
+            if err_field == 3 && !err_msg.is_empty() {
+                field_error(ui, &err_msg);
+            }
         }
 
         ui.add_space(2.0);
@@ -154,6 +228,29 @@ pub fn connect_form(
             });
         });
 
+        // If these credentials match an account we already know, say so before connecting.
+        let sl = app.conn_login.trim().trim_start_matches('#');
+        let srv = app.conn_server.trim();
+        if !sl.is_empty() && sl.chars().all(|c| c.is_ascii_digit()) {
+            if let Some(a) = app
+                .accounts
+                .iter()
+                .find(|a| a.login == sl && (srv.is_empty() || a.server.eq_ignore_ascii_case(srv)))
+                .cloned()
+            {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(15.0, 16.0), Sense::hover());
+                    icon(&ui.painter_at(r), r.center(), Icon::Shield, ACCENT);
+                    ui.label(
+                        RichText::new(format!("Updates your existing account · {}", a.name))
+                            .font(font_regular(11.5))
+                            .color(MUTED),
+                    );
+                });
+            }
+        }
+
         ui.add_space(2.0);
         ui.add(
             egui::Label::new(
@@ -166,10 +263,10 @@ pub fn connect_form(
             .wrap(),
         );
 
-        if !app.conn_error.is_empty() {
+        if err_field == 0 && !err_msg.is_empty() {
             ui.add(
                 egui::Label::new(
-                    RichText::new(&app.conn_error)
+                    RichText::new(&err_msg)
                         .font(font_regular(12.0))
                         .color(RED),
                 )
@@ -178,9 +275,17 @@ pub fn connect_form(
         }
 
         ui.add_space(2.0);
+        if !app.conn_pending {
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if enter {
+                want_connect = true;
+            }
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if primary_button_sized(ui, primary_label, 152.0, 34.0, true).clicked() {
+            if app.conn_pending {
+                primary_button_loading(ui, "Connecting…", 152.0, 34.0);
+            } else if primary_button_sized(ui, primary_label, 152.0, 34.0, true).clicked() {
                 want_connect = true;
             }
             if show_cancel {
@@ -191,19 +296,42 @@ pub fn connect_form(
         });
     });
 
+    if app.conn_focus_pending {
+        let target = match err_field {
+            1 => resp_server,
+            2 => resp_login,
+            3 => resp_pass,
+            _ => None,
+        };
+        if let Some(r) = target {
+            r.request_focus();
+        }
+        app.conn_focus_pending = false;
+    }
+
     if let Some(s) = pick_server {
         app.conn_server = s;
-        app.conn_error.clear();
+        app.conn_sugg_idx = 0;
+        if app.conn_err_field == 1 {
+            app.conn_error.clear();
+            app.conn_err_field = 0;
+        }
     }
     if cancel {
         app.conn_show_form = false;
         app.conn_error.clear();
+        app.conn_err_field = 0;
         app.conn_password.clear();
+        app.conn_pending = false;
+        app.conn_focus_pending = false;
         outcome.cancelled = true;
     }
-    if want_connect {
+    if want_connect && !app.conn_pending {
         let ctx = ui.ctx().clone();
-        app.connect_live(&ctx);
+        // In onboarding the wizard advances to setup, so close the form on submit; the
+        // modal and inline editor stay open until the live worker confirms (or fails).
+        let keep_open = !app.onboard_open;
+        app.connect_live(&ctx, keep_open);
         outcome.submitted = app.conn_error.is_empty();
     }
     outcome

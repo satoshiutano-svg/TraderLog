@@ -1,3 +1,4 @@
+pub mod account_modal;
 pub mod connect;
 pub mod dashboard;
 pub mod journal;

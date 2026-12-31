@@ -426,7 +426,7 @@ fn paint_dashboard(
                 });
                 let row_h = 29.0;
                 let max_rows = (((ui.available_height() + 3.0) / row_h).floor() as usize).clamp(4, 12);
-                charts::breakdown_bars(ui, &cache.breakdown, max_rows, cur);
+                charts::breakdown_bars(ui, &cache.breakdown, max_rows, max_rows, cur);
             });
         });
     });
@@ -689,9 +689,22 @@ fn hero_card(ui: &mut Ui, app: &App, cache: &DashData, cur: &str, actions: &mut 
                 );
             }
 
-            // big net P&L + return pill
+            // big net P&L (tweened on period/account change) + return pill
+            let shown_pnl = if has {
+                if theme::reduce_motion() {
+                    s.net_pnl
+                } else {
+                    ui.ctx().animate_value_with_time(
+                        ui.scope_id().with("dash-hero-pnl"),
+                        s.net_pnl as f32,
+                        0.24,
+                    ) as f64
+                }
+            } else {
+                0.0
+            };
             let big = if has {
-                money_signed(s.net_pnl, cur)
+                money_signed(shown_pnl, cur)
             } else {
                 money(0.0, cur)
             };
@@ -799,7 +812,18 @@ fn kpi_row(ui: &mut Ui, avail: f32, s: &Summary, cache: &DashData, cur: &str, ha
     let tw = ((avail - gap * 3.0) / 4.0).floor().max(120.0);
     let empty_sub = "No trades in this period";
 
-    let wr_val = s.win_rate.map(pct).unwrap_or_else(|| "—".into());
+    let ctx = ui.ctx().clone();
+    let id_base = ui.scope_id();
+    let tween = move |id: &str, target: f64| -> f64 {
+        if theme::reduce_motion() {
+            return target;
+        }
+        ctx.animate_value_with_time(id_base.with(("dash-kpi", id)), target as f32, 0.22) as f64
+    };
+    let wr_val = s
+        .win_rate
+        .map(|v| pct(tween("wr", v)))
+        .unwrap_or_else(|| "—".into());
     let wr_sub = if has {
         if s.breakeven > 0 {
             format!("{}W · {}L · {}BE", s.wins, s.losses, s.breakeven)
@@ -812,7 +836,7 @@ fn kpi_row(ui: &mut Ui, avail: f32, s: &Summary, cache: &DashData, cur: &str, ha
 
     let (pf_val, pf_col, pf_sub) = match (s.profit_factor, has) {
         (Some(v), _) => (
-            format!("{:.2}", v),
+            format!("{:.2}", tween("pf", v)),
             if v >= 1.0 { GREEN } else { RED },
             "Gross win ÷ gross loss".to_string(),
         ),
@@ -824,7 +848,10 @@ fn kpi_row(ui: &mut Ui, avail: f32, s: &Summary, cache: &DashData, cur: &str, ha
         (None, _) => ("—".to_string(), MUTED, empty_sub.to_string()),
     };
 
-    let r_val = s.avg_r.map(r_mult).unwrap_or_else(|| "—".into());
+    let r_val = s
+        .avg_r
+        .map(|v| r_mult(tween("r", v)))
+        .unwrap_or_else(|| "—".into());
     let r_col = s.avg_r.map(pnl_color).unwrap_or(MUTED);
     let r_sub = if has {
         if cache.r_n > 0 {
@@ -838,7 +865,7 @@ fn kpi_row(ui: &mut Ui, avail: f32, s: &Summary, cache: &DashData, cur: &str, ha
 
     let ex_val = s
         .expectancy
-        .map(|v| money_signed(v, cur))
+        .map(|v| money_signed(tween("ex", v), cur))
         .unwrap_or_else(|| "—".into());
     let ex_col = s.expectancy.map(pnl_color).unwrap_or(MUTED);
     let ex_sub = if has {
@@ -947,7 +974,21 @@ fn kpi_tile(
 }
 
 fn paint_sparkline(p: &Painter, rect: Rect, data: &[f32], color: Color32) {
-    if data.len() < 2 || rect.width() < 8.0 || rect.height() < 4.0 {
+    if rect.width() < 8.0 || rect.height() < 4.0 {
+        return;
+    }
+    if data.len() < 2 {
+        // No series yet: a quiet dashed baseline keeps the tile rhythm intact.
+        let y = rect.center().y;
+        let mut x = rect.left();
+        while x < rect.right() {
+            let x2 = (x + 4.0).min(rect.right());
+            p.line_segment(
+                [pos2(x, y), pos2(x2, y)],
+                Stroke::new(1.0, with_alpha(FAINT, 90)),
+            );
+            x += 8.0;
+        }
         return;
     }
     let mut min = f32::INFINITY;

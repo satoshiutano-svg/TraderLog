@@ -43,6 +43,11 @@
     <binary>traderlog</binary>
   </provides>
   <releases>
+    <release version="0.1.2" date="2026-12-31">
+      <description>
+        <p>Shared add-account modal, rebuilt Accounts hub and connect form with inline validation, sortable trades with keyboard navigation, responsive reports and trade filters, and motion polish.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-30">
       <description>
         <p>UI 10X refresh with calmer graphite theme, compact journal, cleaner trades view, first-run onboarding, live MT5 sync and keyboard shortcuts.</p>
