@@ -17,6 +17,7 @@ mod demo;
 // Interface kept for the upcoming MT5 / CSV import milestone.
 #[allow(dead_code)]
 mod ingest;
+mod insights;
 mod live_worker;
 mod metrics;
 mod model;

@@ -1,3 +1,16 @@
+traderlog (0.1.4) unstable; urgency=medium
+
+  * Insight engine (Reports -> Insights): plain-language findings from closed
+    trades — worst/best weekday, session and setup (3+ trades per group),
+    trades opened within 30 min after 2+ straight losses, and losers held
+    longer than 1.3x winners' average hold time.
+  * Insights render as tone cards (EDGE / LEAK / PATTERN) with net P&L, trade
+    count and win rate; an empty state explains why no pattern was found.
+  * QA hooks: TRADERLOG_REPORT_TAB opens a Reports tab and
+    TRADERLOG_SEED_DEMO=1 seeds demo data and skips the setup wizard.
+
+ -- Ulfat Khan <trader@local>  Thu, 31 Dec 2026 23:05:00 +0500
+
 traderlog (0.1.3) unstable; urgency=medium
 
   * Live connect: 25 s deadline with DNS/TCP/TLS/request timeouts, progress

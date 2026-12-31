@@ -2,6 +2,7 @@
 
 use crate::db::Db;
 use crate::demo;
+use crate::insights::{self, Insight};
 use crate::metrics;
 use crate::model::*;
 use crate::live_worker::{LiveMsg, LiveStage, LiveState, LiveWorker};
@@ -72,6 +73,7 @@ pub struct App {
     pub trades: Vec<Trade>,   // all closed trades of the selected account
     pub filtered: Vec<Trade>, // period-filtered
     pub summary: Summary,
+    pub insights: Vec<Insight>, // computed from `filtered` in `recompute`
     pub equity: Vec<EquityPoint>,
     pub calendar: Vec<CalendarDay>,
     pub journal: Vec<JournalEntry>,
@@ -301,6 +303,7 @@ impl App {
             trades: Vec::new(),
             filtered: Vec::new(),
             summary: Summary::default(),
+            insights: Vec::new(),
             equity: Vec::new(),
             calendar: Vec::new(),
             journal: Vec::new(),
@@ -432,6 +435,11 @@ impl App {
             shot_cancel_start: None,
         };
         app.reload();
+        if crate::qa::is_set("TRADERLOG_SEED_DEMO") {
+            // QA hook: seed deterministic demo data into the (temp) DB and skip onboarding.
+            app.seed_demo_data();
+            app.onboard_open = false;
+        }
         if let Some(p) = crate::qa::var("TRADERLOG_PAGE") {
             app.page = match p.trim().to_ascii_lowercase().as_str() {
                 "trades" => Page::Trades,
@@ -1819,6 +1827,7 @@ impl App {
             .cloned()
             .collect();
         self.summary = metrics::compute(&self.filtered, self.initial_balance, self.tz_offset_mins);
+        self.insights = insights::compute(&self.filtered, self.tz_offset_mins);
         self.equity = metrics::equity_curve(&self.filtered, self.initial_balance);
         self.calendar = metrics::daily_pnl(&self.trades, self.tz_offset_mins);
 

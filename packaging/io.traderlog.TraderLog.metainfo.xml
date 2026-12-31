@@ -43,6 +43,11 @@
     <binary>traderlog</binary>
   </provides>
   <releases>
+    <release version="0.1.4" date="2026-12-31">
+      <description>
+        <p>New Insights tab in Reports with plain-language findings: worst and best weekday, session and setup, trades after two or more straight losses, and loser hold-time patterns.</p>
+      </description>
+    </release>
     <release version="0.1.3" date="2026-12-31">
       <description>
         <p>Reliable live MT5 connect with timeouts, progress phases and cancel; locked-form failures, auth parking and backoff retries; incremental history refresh, faster deal import and background keyring access.</p>

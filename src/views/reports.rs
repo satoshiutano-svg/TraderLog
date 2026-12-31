@@ -3,6 +3,7 @@
 
 use crate::app::{App, Page};
 use crate::charts;
+use crate::insights::{Insight, InsightBody, InsightKind, InsightTone};
 use crate::metrics::{breakdown, r_histogram};
 use crate::model::{BreakdownRow, Dim, Period, Summary};
 use crate::theme;
@@ -21,6 +22,7 @@ enum Tab {
     Overview,
     Breakdowns,
     Risk,
+    Insights,
 }
 
 impl Tab {
@@ -28,6 +30,7 @@ impl Tab {
         match i {
             1 => Tab::Breakdowns,
             2 => Tab::Risk,
+            3 => Tab::Insights,
             _ => Tab::Overview,
         }
     }
@@ -37,10 +40,21 @@ fn tab_id() -> egui::Id {
     egui::Id::unique("reports_tab")
 }
 
+fn tab_from_env() -> Option<Tab> {
+    let raw = crate::qa::var("TRADERLOG_REPORT_TAB")?;
+    Some(match raw.trim().to_ascii_lowercase().as_str() {
+        "breakdowns" | "1" => Tab::Breakdowns,
+        "risk" | "2" => Tab::Risk,
+        "insights" | "3" => Tab::Insights,
+        _ => Tab::Overview,
+    })
+}
+
 fn active_tab(ui: &Ui) -> Tab {
     ui.ctx()
         .data(|d| d.get_temp::<u8>(tab_id()))
         .map(|v| Tab::from_idx(v as usize))
+        .or_else(tab_from_env)
         .unwrap_or(Tab::Overview)
 }
 
@@ -343,6 +357,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ("Overview", tab == Tab::Overview),
             ("Breakdowns", tab == Tab::Breakdowns),
             ("Risk", tab == Tab::Risk),
+            ("Insights", tab == Tab::Insights),
         ];
         if let Some(i) = segmented(ui, &tab_items) {
             ui.ctx().data_mut(|d| d.insert_temp(tab_id(), i as u8));
@@ -384,6 +399,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             Tab::Overview => overview_tab(ui, app, &cur, avail),
             Tab::Breakdowns => breakdowns_tab(ui, app, &cur, avail),
             Tab::Risk => risk_tab(ui, app, &cur, avail),
+            Tab::Insights => insights_tab(ui, app, &cur, avail),
         }
         ui.add_space(GAP);
     });
@@ -918,4 +934,232 @@ fn risk_tab(ui: &mut Ui, app: &App, cur: &str, avail: f32) {
         let cols = if inner_w >= 560.0 { 2 } else { 1 };
         stat_grid(ui, &items, cols);
     });
+}
+
+// ---------- Insights ----------
+
+const INSIGHT_CARD_H: f32 = 112.0;
+
+fn tone_style(tone: InsightTone) -> (Color32, &'static str) {
+    match tone {
+        InsightTone::Edge => (GREEN, "EDGE"),
+        InsightTone::Leak => (RED, "LEAK"),
+        InsightTone::Pattern => (YELLOW, "PATTERN"),
+    }
+}
+
+struct InsightCopy {
+    headline: String,
+    value: String,
+    value_color: Color32,
+    detail: String,
+}
+
+fn trade_word(n: i64) -> &'static str {
+    if n == 1 {
+        "trade"
+    } else {
+        "trades"
+    }
+}
+
+fn win_rate_tail(win_rate: Option<f64>) -> String {
+    match win_rate {
+        Some(w) => format!(" · {} win rate", pct(w)),
+        None => String::new(),
+    }
+}
+
+fn insight_copy(ins: &Insight, cur: &str) -> InsightCopy {
+    let group_detail = |trades: i64, win_rate: Option<f64>| {
+        format!("net over {} {}{}", trades, trade_word(trades), win_rate_tail(win_rate))
+    };
+    match (&ins.kind, &ins.body) {
+        (
+            InsightKind::WorstWeekday,
+            InsightBody::Group { subject, trades, net_pnl, win_rate },
+        ) => InsightCopy {
+            headline: format!("You lose most on {}s", subject),
+            value: money_signed(*net_pnl, cur),
+            value_color: RED,
+            detail: group_detail(*trades, *win_rate),
+        },
+        (
+            InsightKind::BestWeekday,
+            InsightBody::Group { subject, trades, net_pnl, win_rate },
+        ) => InsightCopy {
+            headline: format!("Your edge shows on {}s", subject),
+            value: money_signed(*net_pnl, cur),
+            value_color: GREEN,
+            detail: group_detail(*trades, *win_rate),
+        },
+        (
+            InsightKind::WorstSession,
+            InsightBody::Group { subject, trades, net_pnl, win_rate },
+        ) => InsightCopy {
+            headline: format!("The {} session is your leak", subject),
+            value: money_signed(*net_pnl, cur),
+            value_color: RED,
+            detail: group_detail(*trades, *win_rate),
+        },
+        (
+            InsightKind::BestSession,
+            InsightBody::Group { subject, trades, net_pnl, win_rate },
+        ) => InsightCopy {
+            headline: format!("The {} session carries your edge", subject),
+            value: money_signed(*net_pnl, cur),
+            value_color: GREEN,
+            detail: group_detail(*trades, *win_rate),
+        },
+        (
+            InsightKind::WorstSetup,
+            InsightBody::Group { subject, trades, net_pnl, win_rate },
+        ) => InsightCopy {
+            headline: format!("{} is a losing setup", subject),
+            value: money_signed(*net_pnl, cur),
+            value_color: RED,
+            detail: group_detail(*trades, *win_rate),
+        },
+        (
+            InsightKind::BestSetup,
+            InsightBody::Group { subject, trades, net_pnl, win_rate },
+        ) => InsightCopy {
+            headline: format!("{} is your edge setup", subject),
+            value: money_signed(*net_pnl, cur),
+            value_color: GREEN,
+            detail: group_detail(*trades, *win_rate),
+        },
+        (
+            InsightKind::AfterLossStreak,
+            InsightBody::AfterLossStreak { trades, net_pnl, win_rate, window_mins },
+        ) => InsightCopy {
+            headline: "Trades after 2+ straight losses leak".into(),
+            value: money_signed(*net_pnl, cur),
+            value_color: RED,
+            detail: format!(
+                "net · {} {} opened within {} min of a 2+ loss streak{}",
+                trades,
+                trade_word(*trades),
+                window_mins,
+                win_rate_tail(*win_rate)
+            ),
+        },
+        (
+            InsightKind::HoldLosers,
+            InsightBody::HoldLosers { winners, losers, winner_avg_secs, loser_avg_secs },
+        ) => InsightCopy {
+            headline: "You hold losers longer than winners".into(),
+            value: format!("{:.1}×", loser_avg_secs / winner_avg_secs),
+            value_color: YELLOW,
+            detail: format!(
+                "longer for losers — avg {} vs {} for winners ({} losses / {} wins)",
+                duration(*loser_avg_secs as i64),
+                duration(*winner_avg_secs as i64),
+                losers,
+                winners
+            ),
+        },
+        _ => InsightCopy {
+            headline: "—".into(),
+            value: String::new(),
+            value_color: MUTED,
+            detail: String::new(),
+        },
+    }
+}
+
+fn insight_count(ins: &Insight) -> Option<String> {
+    match &ins.body {
+        InsightBody::Group { trades, .. } | InsightBody::AfterLossStreak { trades, .. } => {
+            Some(format!("{} {}", trades, trade_word(*trades)))
+        }
+        InsightBody::HoldLosers { winners, losers, .. } => {
+            Some(format!("{} losses / {} wins", losers, winners))
+        }
+    }
+}
+
+fn insight_card(ui: &mut Ui, w: f32, ins: &Insight, cur: &str) {
+    let (tone_col, badge) = tone_style(ins.tone);
+    let copy = insight_copy(ins, cur);
+    card_col_h(ui, w, INSIGHT_CARD_H, |ui| {
+        ui.horizontal(|ui| {
+            pill(ui, badge, tone_col, with_alpha(tone_col, 24));
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(count) = insight_count(ins) {
+                    ui.label(RichText::new(count).font(font_medium(11.0)).color(FAINT));
+                }
+            });
+        });
+        ui.add_space(SP12);
+        let inner_w = ui.available_width();
+        let p = ui.painter().clone();
+        let head = fit_text(&p, &copy.headline, font_medium(14.0), inner_w);
+        ui.label(RichText::new(head).font(font_medium(14.0)).color(TEXT));
+        ui.add_space(SP8);
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&copy.value).font(font_mono(13.0)).color(copy.value_color),
+                )
+                .wrap(),
+            );
+            ui.add(egui::Label::new(RichText::new(&copy.detail).font(font_regular(12.0)).color(MUTED)).wrap());
+        });
+    });
+}
+
+fn insights_tab(ui: &mut Ui, app: &App, cur: &str, avail: f32) {
+    if app.insights.is_empty() {
+        card_col(ui, avail, |ui| {
+            ui.horizontal(|ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                let p = ui.painter_at(icon_rect);
+                p.rect_filled(icon_rect, CornerRadius::same(R_CTRL), SURFACE_2);
+                p.rect_stroke(
+                    icon_rect,
+                    CornerRadius::same(R_CTRL),
+                    Stroke::new(1.0, BORDER),
+                    StrokeKind::Inside,
+                );
+                icon(&p, icon_rect.center(), Icon::Spark, MUTED);
+
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new("No clear pattern yet").font(font_medium(13.0)).color(TEXT));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Insights need at least 3 closed trades in a weekday, session or setup group, \
+                                 or at least 3 entries within 30 min of 2+ straight losses. Widen the period \
+                                 or add more trades.",
+                            )
+                            .font(font_regular(12.0))
+                            .color(MUTED),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+        });
+        return;
+    }
+
+    section_title(ui, "What your trades say");
+    helper_text(ui, "Patterns in closed trades for this period · group rules need at least 3 trades");
+    ui.add_space(SP12);
+
+    let cols = if avail >= 600.0 { 2 } else { 1 };
+    let card_w = if cols == 2 { ((avail - GAP) / 2.0).floor() } else { avail };
+    for row in app.insights.chunks(cols) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            ui.horizontal_top(|ui| {
+                for ins in row {
+                    insight_card(ui, card_w, ins, cur);
+                }
+            });
+        });
+        ui.add_space(GAP);
+    }
 }

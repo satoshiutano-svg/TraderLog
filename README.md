@@ -29,7 +29,10 @@ that actually improve your trading.
 - **Journal** — one entry per day: mood, 5-item rules checklist (`Followed my plan`, `Fixed risk per
   trade`, `No revenge trading`, `No overtrading`, `Journaled my trades`) and free notes. Day list
   shows each day's P&L and trade count.
-- **Reports** — full breakdown tables for 8 dimensions, R-multiple histogram, risk & streak stats.
+- **Reports** — full breakdown tables for 8 dimensions, R-multiple histogram, risk & streak stats,
+  and an **Insights** tab with plain-language findings: worst/best weekday, session and setup
+  (3+ trades per group), trades opened within 30 min after 2+ straight losses, and losers held
+  longer than winners.
 - **Accounts (live MT5 sync)** — active account card with balance, live status and last sync; connect a MetaTrader 5 account with broker server search
   (2,800+ bundled server names), account number and password (investor / read-only password works,
   optional "Remember password" in GNOME Keyring). A pure-Rust background worker speaks the broker's
@@ -71,7 +74,7 @@ source ~/.local/share/toolchains/global-env/env.sh
 
 cargo run --release          # build + open the window
 cargo build --release        # binary at target/release/traderlog
-cargo test                   # unit tests: metrics, ingest, db, demo, mt5 parsers
+cargo test                   # unit tests: metrics, insights, ingest, db, demo, mt5 parsers
 ```
 
 Or use the helper scripts:
@@ -84,8 +87,8 @@ Or use the helper scripts:
 ### Install on Linux (.deb)
 
 ```bash
-./package-deb.sh                                    # icons + release build + dist/traderlog_0.1.3_amd64.deb
-sudo apt install ./dist/traderlog_0.1.3_amd64.deb   # binary, icon, menu entry, AppStream metadata
+./package-deb.sh                                    # icons + release build + dist/traderlog_0.1.4_amd64.deb
+sudo apt install ./dist/traderlog_0.1.4_amd64.deb   # binary, icon, menu entry, AppStream metadata
 gtk-launch traderlog                                # or pick TraderLog in Applications
 ```
 
@@ -263,8 +266,11 @@ No TraderLog server, no cloud, no telemetry. Live sync talks straight from this 
 
 - **Done — MT5 sync**: pure-Rust live MT5 WebTerminal sync (auto + Sync now), local folder sync,
   MQL5 EA deal spool + HTML/CSV/JSONL importers, multi-account manager and sync activity log.
-- **Next ideas**: what-if / evaluator simulation, insight engine ("you lose most on Fridays after
-  2 losses"), playbooks, trade replay, multi-account comparison dashboard.
+- **Done — insight engine**: Reports → Insights highlights worst/best weekday, session and setup,
+  trades after 2+ straight losses, and losers held longer than winners ("you lose most on Fridays
+  after 2 losses").
+- **Next ideas**: what-if / evaluator simulation, playbooks, trade replay, multi-account comparison
+  dashboard.
 
 ## License
 
