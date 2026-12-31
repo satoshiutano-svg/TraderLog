@@ -49,6 +49,7 @@ Ulfat's OK.
 | `src/views/onboarding.rs` | 4-step first-run wizard in a modal (65% scrim, 504px card, progress indicator): 0 choice (Connect MT5 / Explore demo / Blank), 1 connect form (skip → step 2), 2 quick setup (currency, timezone, starting balance, risk %), 3 "You're set." summary. Enter next / Esc skip handled in `App::ui`. |
 | `src/views/settings.rs` | Grouped sections: General (timezone, starting balance, risk per trade, Save changes, onboarding replay, accounts manager rows with Add/Edit opening the shared account modal, delete via `app.confirm_delete_account`), Live sync (status, Open Accounts, Disconnect flag), Manual import (Export CSV, Reset demo via `app.confirm_reset`), Appearance (reduce motion), About (version, MIT, data folder). |
 | `src/main.rs` | Help/version flags, `NativeOptions`: maximized by default (`with_maximized(true)` unless `TRADERLOG_SIZE`/`TRADERLOG_SHOT`, which open windowed for QA), restores windowed size from `win_w`/`win_h` settings via `db::peek_setting` (honors `TRADERLOG_DB`) when un-maximized, `F11` toggles true fullscreen, `TRADERLOG_SIZE=WxH` override, windowed default 1440x900, min 1080x680, window icon from `assets/icons/traderlog-128.rgba` via `with_icon`; `run_native` → `app::App`. |
+| `src/qa.rs` | QA env gate: `qa::var(name)` / `qa::is_set(name)` read env vars only when built with `--features qa-hooks` (default: `None`/`false`), so release/`.deb` binaries ship no active dev hooks. Unit test covers both feature states. |
 | `scripts/make_icon.py` | Generates the brand icon: `assets/icons/traderlog-{16..1024}.png`, `traderlog.svg`, `traderlog-128.rgba` (Pillow + numpy, 2x supersampled). Rerun after any geometry/colour tweak. |
 | `packaging/` | `traderlog.desktop`, `io.traderlog.TraderLog.metainfo.xml`, `copyright`, `changelog.Debian` — installed by `package-deb.sh`. |
 | `package-deb.sh` | Regenerates icons, runs `build.sh`, stages `/usr` tree in `target/deb/`, writes `dist/traderlog_<ver>_<arch>.deb` with `fakeroot` + `dpkg-deb`. `/dist/` is gitignored. |
@@ -137,6 +138,10 @@ trade detail. Onboarding: `Enter` next, `Esc` skip. Handled in `App::ui` with
   `ctx.all_styles_mut(..)` (no `ctx.style()`/`set_style`); `CornerRadius::same(u8)`,
   `Margin::same(i8)`, `rect_stroke(..., StrokeKind::Inside)`, `Frame::new()`,
   `ScrollArea::id_salt`. When unsure read `~/.cargo/registry/src/*/egui-0.38.1/src/`.
+- QA hooks are gated in `src/qa.rs` (`qa::var` / `qa::is_set`): they only read `TRADERLOG_*`
+  env vars when the crate is built with `--features qa-hooks` (`cargo build --release --offline
+  --features qa-hooks` / `cargo run --features qa-hooks`). Default release and `.deb` builds
+  ignore every QA var; `TRADERLOG_DB` is a real setting and always works.
 - Screenshot QA hooks in `App::new`/`App::ui`: env `TRADERLOG_PAGE=dashboard|trades|journal|
   reports|sync|settings`, `TRADERLOG_TRADE=1` (select latest trade), `TRADERLOG_IMPORT=/path/file`
   (import a statement on startup, current account), `TRADERLOG_ACCOUNT_FORM=new|connect|manual|<account_id>`

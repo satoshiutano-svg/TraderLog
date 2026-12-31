@@ -423,7 +423,7 @@ impl App {
             win_last: (0.0, 0.0),
             conn_show_pw: false,
             logo,
-            shot_path: std::env::var("TRADERLOG_SHOT").ok().filter(|s| !s.trim().is_empty()),
+            shot_path: crate::qa::var("TRADERLOG_SHOT").filter(|s| !s.trim().is_empty()),
             shot_frames: 0,
             shot_requested: false,
             shot_saved: Arc::new(AtomicBool::new(false)),
@@ -432,7 +432,7 @@ impl App {
             shot_cancel_start: None,
         };
         app.reload();
-        if let Ok(p) = std::env::var("TRADERLOG_PAGE") {
+        if let Some(p) = crate::qa::var("TRADERLOG_PAGE") {
             app.page = match p.trim().to_ascii_lowercase().as_str() {
                 "trades" => Page::Trades,
                 "journal" => Page::Journal,
@@ -442,7 +442,7 @@ impl App {
                 _ => Page::Dashboard,
             };
         }
-        if std::env::var("TRADERLOG_TRADE").is_ok() {
+        if crate::qa::is_set("TRADERLOG_TRADE") {
             if let Some(id) = app
                 .trades
                 .iter()
@@ -453,7 +453,7 @@ impl App {
             }
         }
         app.init_sync();
-        if let Ok(v) = std::env::var("TRADERLOG_ACCOUNT_FORM") {
+        if let Some(v) = crate::qa::var("TRADERLOG_ACCOUNT_FORM") {
             let v = v.trim();
             if v == "new" {
                 app.open_add_account();
@@ -465,10 +465,10 @@ impl App {
                 app.open_edit_account(id);
             }
         }
-        if std::env::var("TRADERLOG_ACCOUNT_MENU").is_ok() {
+        if crate::qa::is_set("TRADERLOG_ACCOUNT_MENU") {
             app.account_menu_open = true;
         }
-        if let Ok(p) = std::env::var("TRADERLOG_IMPORT") {
+        if let Some(p) = crate::qa::var("TRADERLOG_IMPORT") {
             let p = p.trim().to_string();
             if !p.is_empty() {
                 app.import_file(Path::new(&p), "Manual", true);
@@ -476,14 +476,14 @@ impl App {
         }
         app.load_journal_buffers();
         // ---------- UI 10X QA hooks (purely additive) ----------
-        if std::env::var("TRADERLOG_SKIP_ONBOARD").is_ok() {
+        if crate::qa::is_set("TRADERLOG_SKIP_ONBOARD") {
             app.onboard_open = false;
         }
-        if let Ok(step) = std::env::var("TRADERLOG_ONBOARD_STEP") {
+        if let Some(step) = crate::qa::var("TRADERLOG_ONBOARD_STEP") {
             if let Ok(s) = step.trim().parse::<usize>() {
                 app.onboard_open = true;
                 app.onboard_step = s.min(3);
-                app.onboard_choice = match std::env::var("TRADERLOG_ONBOARD_CHOICE")
+                app.onboard_choice = match crate::qa::var("TRADERLOG_ONBOARD_CHOICE")
                     .unwrap_or_default()
                     .trim()
                     .to_ascii_lowercase()
@@ -502,10 +502,10 @@ impl App {
                 };
             }
         }
-        if std::env::var("TRADERLOG_CONN_OPEN").is_ok() {
+        if crate::qa::is_set("TRADERLOG_CONN_OPEN") {
             app.open_add_account_connect();
         }
-        if std::env::var("TRADERLOG_CONN_DEMO").is_ok() {
+        if crate::qa::is_set("TRADERLOG_CONN_DEMO") {
             app.open_add_account_connect();
             if app.conn_server.trim().is_empty() {
                 app.conn_server = "fusion".into();
@@ -520,10 +520,10 @@ impl App {
                 app.conn_name = "FusionMarket".into();
             }
         }
-        if let Ok(v) = std::env::var("TRADERLOG_CONN_SERVER") {
+        if let Some(v) = crate::qa::var("TRADERLOG_CONN_SERVER") {
             app.conn_server = v;
         }
-        if std::env::var("TRADERLOG_CONN_INLINE").is_ok() {
+        if crate::qa::is_set("TRADERLOG_CONN_INLINE") {
             // Inline "Update live connection" card on the Accounts page.
             app.conn_show_form = true;
             if let Some(a) = app.active_account().cloned() {
@@ -532,7 +532,7 @@ impl App {
             }
             app.conn_password = "demo-pass".into();
         }
-        if let Ok(v) = std::env::var("TRADERLOG_CONN_ERROR") {
+        if let Some(v) = crate::qa::var("TRADERLOG_CONN_ERROR") {
             app.open_add_account_connect();
             match v.trim() {
                 "server" => {
@@ -550,7 +550,7 @@ impl App {
                 }
             }
         }
-        if let Ok(v) = std::env::var("TRADERLOG_ACC_ERROR") {
+        if let Some(v) = crate::qa::var("TRADERLOG_ACC_ERROR") {
             app.open_add_account_manual();
             match v.trim() {
                 "currency" => {
@@ -572,13 +572,13 @@ impl App {
                 }
             }
         }
-        if let Ok(v) = std::env::var("TRADERLOG_CONN_LOGIN") {
+        if let Some(v) = crate::qa::var("TRADERLOG_CONN_LOGIN") {
             app.conn_login = v;
         }
-        if let Ok(v) = std::env::var("TRADERLOG_CONN_PASSWORD") {
+        if let Some(v) = crate::qa::var("TRADERLOG_CONN_PASSWORD") {
             app.conn_password = v;
         }
-        if std::env::var("TRADERLOG_CONN_KEYRING").is_ok() && app.conn_password.is_empty() {
+        if crate::qa::is_set("TRADERLOG_CONN_KEYRING") && app.conn_password.is_empty() {
             // QA hook: prefill the connect form from the system keyring (never logged).
             let raw = app.conn_server.trim().to_string();
             let server = mt5_live::search_servers(&raw, 50)
@@ -590,19 +590,19 @@ impl App {
                 app.conn_password = pw;
             }
         }
-        if std::env::var("TRADERLOG_CONN_FORGET").is_ok() {
+        if crate::qa::is_set("TRADERLOG_CONN_FORGET") {
             // QA hook: do not touch the keyring when testing bad credentials.
             app.conn_remember = false;
         }
-        if std::env::var("TRADERLOG_CONN_SUBMIT").is_ok() {
+        if crate::qa::is_set("TRADERLOG_CONN_SUBMIT") {
             // QA hook: press Connect as soon as the window opens.
             let ctx = cc.egui_ctx.clone();
             app.connect_live(&ctx, true);
         }
-        if std::env::var("TRADERLOG_TOAST").is_ok() {
+        if crate::qa::is_set("TRADERLOG_TOAST") {
             app.toast("Trade notes saved");
         }
-        if let Ok(kind) = std::env::var("TRADERLOG_CONFIRM") {
+        if let Some(kind) = crate::qa::var("TRADERLOG_CONFIRM") {
             match kind.trim().to_ascii_lowercase().as_str() {
                 "reset" => app.confirm_reset = true,
                 "delete_account" => app.confirm_delete_account = app.account_id.into(),
@@ -3011,7 +3011,7 @@ impl App {
     // ---------- window size memory ----------
 
     fn track_window(&mut self, ctx: &egui::Context) {
-        if self.shot_path.is_some() || std::env::var("TRADERLOG_SIZE").is_ok() {
+        if self.shot_path.is_some() || crate::qa::is_set("TRADERLOG_SIZE") {
             return;
         }
         let (rect, maximized, fullscreen) = ctx.input(|i| {
@@ -3371,7 +3371,7 @@ impl eframe::App for App {
         }
         self.drain_live(&ctx);
         // QA hook: cancel a pending connect after N ms (screenshot of the cancel state).
-        if let Ok(ms) = std::env::var("TRADERLOG_CONN_CANCEL_MS") {
+        if let Some(ms) = crate::qa::var("TRADERLOG_CONN_CANCEL_MS") {
             if self.conn_pending {
                 let ms = ms.trim().parse::<u64>().unwrap_or(600);
                 let start = *self
@@ -3529,7 +3529,7 @@ impl eframe::App for App {
 
         // QA hook: render a few frames, grab the framebuffer, save as PPM, then exit.
         if let Some(path) = self.shot_path.clone() {
-            if !self.live_got_snapshot && std::env::var("TRADERLOG_WAIT_LIVE").is_ok() {
+            if !self.live_got_snapshot && crate::qa::is_set("TRADERLOG_WAIT_LIVE") {
                 let start = *self
                     .shot_live_start
                     .get_or_insert_with(std::time::Instant::now);
@@ -3538,7 +3538,7 @@ impl eframe::App for App {
                     return;
                 }
             }
-            if let Ok(want) = std::env::var("TRADERLOG_WAIT_LIVE_STATE") {
+            if let Some(want) = crate::qa::var("TRADERLOG_WAIT_LIVE_STATE") {
                 let ready = match want.trim().to_ascii_lowercase().as_str() {
                     "live" => self.live_got_snapshot,
                     "auth" => self.live_state == LiveState::AuthFailed,

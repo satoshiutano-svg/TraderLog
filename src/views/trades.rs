@@ -350,7 +350,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                 let off =
                                     (row as f32 * 38.0 - scroll_h * 0.5 + 19.0).max(0.0);
                                 scroll = scroll.vertical_scroll_offset(off);
-                            } else if let Ok(v) = std::env::var("TRADERLOG_SCROLL") {
+                            } else if let Some(v) = crate::qa::var("TRADERLOG_SCROLL") {
                                 if let Ok(off) = v.trim().parse::<f32>() {
                                     scroll = scroll.vertical_scroll_offset(off);
                                 }
@@ -981,7 +981,7 @@ fn detail_panel(app: &mut App, ui: &mut Ui, t: &Trade, cur: &str, w: f32, h: f32
         let mut d_scroll = egui::ScrollArea::vertical()
             .id_salt("detail_scroll")
             .auto_shrink([false, false]);
-        if let Ok(v) = std::env::var("TRADERLOG_SCROLL") {
+        if let Some(v) = crate::qa::var("TRADERLOG_SCROLL") {
             if let Ok(off) = v.trim().parse::<f32>() {
                 d_scroll = d_scroll.vertical_scroll_offset(off);
             }

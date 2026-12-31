@@ -105,7 +105,7 @@ impl LiveWorker {
         refresh_secs: u64,
     ) -> Result<Self, String> {
         // QA hook: simulate a spawn failure for screenshot/state verification.
-        if std::env::var("TRADERLOG_QA_WORKER_FAIL").is_ok_and(|v| v.trim() == "spawn") {
+        if crate::qa::var("TRADERLOG_QA_WORKER_FAIL").is_some_and(|v| v.trim() == "spawn") {
             return Err("simulated worker spawn failure".into());
         }
         let (msg_tx, rx) = mpsc::channel::<LiveMsg>();
@@ -275,7 +275,7 @@ fn run(
     stop: Arc<AtomicBool>,
 ) -> bool {
     // QA hook: simulate a worker panic / early exit for screenshot verification.
-    if let Ok(kind) = std::env::var("TRADERLOG_QA_WORKER_FAIL") {
+    if let Some(kind) = crate::qa::var("TRADERLOG_QA_WORKER_FAIL") {
         match kind.trim() {
             "panic" => panic!("simulated live worker panic"),
             "exit" => return false,

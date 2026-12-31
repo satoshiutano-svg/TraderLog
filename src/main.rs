@@ -22,6 +22,7 @@ mod metrics;
 mod model;
 mod mt5;
 mod mt5_live;
+mod qa;
 mod theme;
 mod views;
 
@@ -78,10 +79,8 @@ fn main() -> eframe::Result<()> {
         Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
         _ => db::default_db_path(),
     };
-    let size_env = std::env::var("TRADERLOG_SIZE").ok();
-    let shot_env = std::env::var("TRADERLOG_SHOT")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
+    let size_env = qa::var("TRADERLOG_SIZE");
+    let shot_env = qa::var("TRADERLOG_SHOT").filter(|s| !s.trim().is_empty());
     // Always launch maximized (fills the screen with the normal title bar/dock; F11 toggles
     // true fullscreen, un-maximizing restores the remembered windowed size).
     // TRADERLOG_SIZE / TRADERLOG_SHOT keep a fixed windowed size for QA.

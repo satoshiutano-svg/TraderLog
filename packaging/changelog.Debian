@@ -14,6 +14,8 @@ traderlog (0.1.3) unstable; urgency=medium
     spawn failures surface as an Offline error instead of a stuck spinner.
   * Faster deal inserts (prepared statement + hash set) and cached
     lowercased server search list.
+  * QA screenshot/scripted-state env hooks are opt-in: compiled out of
+    normal release and .deb builds via the qa-hooks Cargo feature.
 
  -- Ulfat Khan <trader@local>  Thu, 31 Dec 2026 23:20:00 +0500
 

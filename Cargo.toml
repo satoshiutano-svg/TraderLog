@@ -6,6 +6,13 @@ license = "MIT"
 description = "Local-first trading journal — pure Rust, single binary, your data stays on your PC"
 repository = "https://github.com/satoshiutano-svg/TraderLog"
 
+[features]
+default = []
+# Development/QA hooks (TRADERLOG_* screenshot, scripted-state and failure-injection env vars).
+# Off by default so release builds ship no active dev hooks; build QA tooling with
+# `--features qa-hooks`.
+qa-hooks = []
+
 [dependencies]
 eframe = "0.38"
 egui = "0.38"

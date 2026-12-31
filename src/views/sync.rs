@@ -37,7 +37,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut scroll = egui::ScrollArea::vertical()
         .id_salt("sync_scroll")
         .auto_shrink([false, false]);
-    if let Ok(v) = std::env::var("TRADERLOG_SCROLL") {
+    if let Some(v) = crate::qa::var("TRADERLOG_SCROLL") {
         if let Ok(off) = v.trim().parse::<f32>() {
             scroll = scroll.vertical_scroll_offset(off);
         }
