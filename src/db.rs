@@ -556,6 +556,32 @@ impl Db {
 
     // ---------- deals (MT5 raw history, source of truth for spool sync) ----------
 
+    /// Newest deal time stored for an account (Unix milliseconds), if any. Used to ask
+    /// the live worker for only newer deals instead of the full history every refresh.
+    pub fn max_deal_time_ms(&self, account_id: i64) -> Option<i64> {
+        self.conn
+            .query_row(
+                "SELECT MAX(time_ms) FROM deals WHERE account_id = ?1",
+                params![account_id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .ok()
+            .flatten()
+    }
+
+    /// Sum of realized P&L over the account's closed trades (same rule as
+    /// `Trade::is_closed`: status "closed" and a non-zero close time).
+    pub fn account_closed_pnl(&self, account_id: i64) -> f64 {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(SUM(pnl), 0.0) FROM trades
+                 WHERE account_id = ?1 AND status = 'closed' AND close_time > 0",
+                params![account_id],
+                |r| r.get::<_, f64>(0),
+            )
+            .unwrap_or(0.0)
+    }
+
     pub fn load_deals(&self, account_id: i64) -> Vec<crate::ingest::Deal> {
         use crate::ingest::Deal;
         let mut out = Vec::new();
@@ -605,14 +631,19 @@ impl Db {
         let tx = self.conn.unchecked_transaction().map_err(err)?;
         let mut inserted = 0usize;
         let mut keys: Vec<String> = Vec::new();
-        for d in deals {
-            let n = tx
-                .execute(
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        {
+            let mut stmt = tx
+                .prepare(
                     "INSERT OR IGNORE INTO deals (account_id, ticket, position_id, order_id, time_ms,
                        deal_type, entry, symbol, volume, price, profit, commission, swap, fee, sl, tp,
                        magic, comment)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
-                    params![
+                )
+                .map_err(err)?;
+            for d in deals {
+                let n = stmt
+                    .execute(params![
                         account_id,
                         d.ticket,
                         d.position_id,
@@ -631,18 +662,18 @@ impl Db {
                         d.tp,
                         d.magic,
                         d.comment
-                    ],
-                )
-                .map_err(err)?;
-            if n > 0 {
-                inserted += 1;
-                let key = if d.position_id.is_empty() {
-                    d.ticket.clone()
-                } else {
-                    d.position_id.clone()
-                };
-                if !keys.contains(&key) {
-                    keys.push(key);
+                    ])
+                    .map_err(err)?;
+                if n > 0 {
+                    inserted += 1;
+                    let key = if d.position_id.is_empty() {
+                        d.ticket.clone()
+                    } else {
+                        d.position_id.clone()
+                    };
+                    if seen.insert(key.clone()) {
+                        keys.push(key);
+                    }
                 }
             }
         }
@@ -1193,5 +1224,55 @@ mod tests {
         assert!(db.load_deals(id).is_empty());
         assert!(db.load_sync_events(10).is_empty());
         let _ = std::fs::remove_file(&db.path);
+    }
+
+    #[test]
+    fn account_pnl_sums_only_closed_trades_and_tracks_newest_deal() {
+        let db = tmp_db("pnl_highwater");
+        let a = Account {
+            name: "Live".into(),
+            ..Default::default()
+        };
+        let id = db.insert_account(&a).unwrap();
+        let other = db.insert_account(&a).unwrap();
+        // Empty account sums to zero; no deals yet.
+        assert_eq!(db.account_closed_pnl(id), 0.0);
+        assert_eq!(db.max_deal_time_ms(id), None);
+
+        let mut t1 = sample_trade("p1");
+        t1.account_id = id;
+        t1.pnl = 35.5;
+        let mut t2 = sample_trade("p2");
+        t2.account_id = id;
+        t2.pnl = -10.25;
+        let mut open = sample_trade("p3");
+        open.account_id = id;
+        open.status = "open".into();
+        open.close_time = 0;
+        open.pnl = 999.0;
+        let mut foreign = sample_trade("p4");
+        foreign.account_id = other;
+        foreign.pnl = 500.0;
+        db.upsert_trades(&[t1, t2, open, foreign]).unwrap();
+        assert!((db.account_closed_pnl(id) - 25.25).abs() < 1e-9);
+
+        let deals: Vec<crate::ingest::Deal> = vec![
+            crate::ingest::Deal {
+                ticket: "d1".into(),
+                time_ms: 1_700_000_000_000,
+                ..Default::default()
+            },
+            crate::ingest::Deal {
+                ticket: "d2".into(),
+                time_ms: 1_700_000_600_000,
+                ..Default::default()
+            },
+        ];
+        db.insert_deals(id, &deals).unwrap();
+        assert_eq!(db.max_deal_time_ms(id), Some(1_700_000_600_000));
+        assert_eq!(db.max_deal_time_ms(other), None);
+        let path = db.path.clone();
+        drop(db);
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -12,8 +12,21 @@
 use crate::ingest::Deal;
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use std::collections::HashMap;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+/// Overall budget for one connect attempt (DNS, TCP, TLS, WebSocket, sign-in,
+/// account + first history). Keeps a dead host from spinning for minutes.
+pub const CONNECT_DEADLINE: Duration = Duration::from_secs(25);
+/// Per-address TCP connect timeout.
+const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// TLS handshake timeout.
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Cap for each unknown-server HTTPS probe (the overall deadline still applies).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+const CONNECT_TIMEOUT_MSG: &str = "Connection timed out — check your internet connection and try again";
 
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
@@ -457,30 +470,55 @@ fn bundled_servers() -> &'static Vec<String> {
     })
 }
 
+struct ServerEntry {
+    name: &'static str,
+    lower: String,
+}
+
+/// Bundled server names with their lowercase form computed once (the connect form
+/// searches this list every frame while the server field has text).
+fn server_index() -> &'static [ServerEntry] {
+    static INDEX: OnceLock<Vec<ServerEntry>> = OnceLock::new();
+    INDEX
+        .get_or_init(|| {
+            bundled_servers()
+                .iter()
+                .map(|name| ServerEntry {
+                    name: name.as_str(),
+                    lower: name.to_ascii_lowercase(),
+                })
+                .collect()
+        })
+        .as_slice()
+}
+
 /// Searchable list of MT5 trade server names (MetaQuotes directory snapshot).
 pub fn search_servers(query: &str, limit: usize) -> Vec<String> {
     let q = query.trim().to_ascii_lowercase();
-    let all = bundled_servers();
+    let all = server_index();
     if q.is_empty() {
-        return all.iter().take(limit).cloned().collect();
+        return all.iter().take(limit).map(|e| e.name.to_string()).collect();
     }
-    let mut hits: Vec<(u8, &String)> = Vec::new();
-    for name in all {
-        let lower = name.to_ascii_lowercase();
+    let mut hits: Vec<(u8, &ServerEntry)> = Vec::new();
+    for entry in all {
+        let lower = entry.lower.as_str();
         if lower.starts_with(&q) {
-            hits.push((0, name));
+            hits.push((0, entry));
         } else if let Some((broker, _)) = lower.split_once('-') {
             if broker == q {
-                hits.push((1, name));
+                hits.push((1, entry));
             } else if lower.contains(&q) {
-                hits.push((2, name));
+                hits.push((2, entry));
             }
         } else if lower.contains(&q) {
-            hits.push((2, name));
+            hits.push((2, entry));
         }
     }
-    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-    hits.into_iter().take(limit).map(|(_, s)| s.clone()).collect()
+    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(b.1.name)));
+    hits.into_iter()
+        .take(limit)
+        .map(|(_, e)| e.name.to_string())
+        .collect()
 }
 
 fn split_address(address: &str) -> (String, u16) {
@@ -553,12 +591,12 @@ pub fn extract_terminal_params(page: &str) -> Option<serde_json::Value> {
     None
 }
 
-fn http_get(url: &str, timeout_secs: u64) -> Result<String, String> {
+fn http_get(url: &str, timeout: Duration) -> Result<String, String> {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .build();
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(timeout_secs)))
+        .timeout_global(Some(timeout))
         .tls_config(tls)
         .build();
     let agent = ureq::Agent::new_with_config(config);
@@ -570,9 +608,9 @@ fn http_get(url: &str, timeout_secs: u64) -> Result<String, String> {
     resp.body_mut().read_to_string().map_err(|e| e.to_string())
 }
 
-fn inspect_host(host: &str, port: u16) -> Vec<Endpoint> {
+fn inspect_host(host: &str, port: u16, timeout: Duration) -> Vec<Endpoint> {
     let url = format!("https://{host}:{port}{WS_PATH}");
-    let Ok(page) = http_get(&url, 8) else {
+    let Ok(page) = http_get(&url, timeout) else {
         return Vec::new();
     };
     let Some(params) = extract_terminal_params(&page) else {
@@ -636,8 +674,9 @@ fn registry_endpoint(name: &str) -> Option<Endpoint> {
 }
 
 /// Find the web-terminal host serving `server`. Known servers come straight from the
-/// bundled registry; anything else falls back to probing guessed hosts.
-pub fn resolve_server(server: &str) -> Result<Endpoint, LiveError> {
+/// bundled registry; anything else falls back to probing guessed hosts, capped by
+/// `deadline` so an unknown server cannot spin for minutes.
+pub fn resolve_server_until(server: &str, deadline: Instant) -> Result<Endpoint, LiveError> {
     let name = server.trim();
     if name.is_empty() {
         return Err(LiveError::ServerNotFound("Enter your broker's MT5 server name".into()));
@@ -652,17 +691,33 @@ pub fn resolve_server(server: &str) -> Result<Endpoint, LiveError> {
         )));
     }
     for addr in &candidates {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining < Duration::from_millis(200) {
+            return Err(LiveError::Timeout(format!(
+                "Timed out finding a web terminal for '{name}'. Check your internet connection and try again."
+            )));
+        }
         let (host, port) = split_address(addr);
-        for ep in inspect_host(&host, port) {
+        for ep in inspect_host(&host, port, remaining.min(PROBE_TIMEOUT)) {
             if ep.server.eq_ignore_ascii_case(name) {
                 return Ok(ep);
             }
         }
     }
+    if Instant::now() >= deadline {
+        return Err(LiveError::Timeout(format!(
+            "Timed out finding a web terminal for '{name}'. Check your internet connection and try again."
+        )));
+    }
     // Network/probe failure (not a bad server name) so the worker retries with backoff.
     Err(LiveError::Network(format!(
         "Could not reach a web terminal for '{name}'. Check your internet connection, or use manual import for this account."
     )))
+}
+
+/// Resolve a server with the default connect deadline.
+pub fn resolve_server(server: &str) -> Result<Endpoint, LiveError> {
+    resolve_server_until(server, Instant::now() + CONNECT_DEADLINE)
 }
 
 // ---------------------------------------------------------------------------
@@ -677,16 +732,136 @@ pub struct LiveSession {
     trading_inited: bool,
 }
 
+/// Resolve `host:port` on a helper thread so a dead resolver cannot block past `deadline`.
+fn resolve_addrs(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, LiveError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(LiveError::Timeout(CONNECT_TIMEOUT_MSG.into()));
+    }
+    let (tx, rx) = mpsc::channel();
+    let target = format!("{host}:{port}");
+    std::thread::Builder::new()
+        .name("traderlog-dns".into())
+        .spawn(move || {
+            let res = target
+                .to_socket_addrs()
+                .map(|it| it.collect::<Vec<_>>());
+            let _ = tx.send(res);
+        })
+        .map_err(|e| LiveError::Network(format!("Could not start DNS lookup: {e}")))?;
+    match rx.recv_timeout(remaining) {
+        Ok(Ok(addrs)) if !addrs.is_empty() => Ok(addrs),
+        Ok(Ok(_)) => Err(LiveError::Network(format!("No address found for {host}"))),
+        Ok(Err(e)) => Err(LiveError::Network(format!("Could not resolve {host}: {e}"))),
+        Err(_) => Err(LiveError::Timeout(format!("Timed out finding {host}"))),
+    }
+}
+
 impl LiveSession {
     /// Connect, TLS-verify, and run the HELLO handshake (switches to the session key).
     pub fn open(endpoint: &Endpoint, stop: &std::sync::atomic::AtomicBool) -> Result<Self, LiveError> {
+        Self::open_until(endpoint, stop, Instant::now() + CONNECT_DEADLINE)
+    }
+
+    /// Like [`LiveSession::open`], bounded by `deadline`: each address gets at most 8 s to
+    /// accept TCP, the TLS handshake at most 10 s, and the WebSocket upgrade + HELLO must
+    /// finish before the deadline.
+    pub fn open_until(
+        endpoint: &Endpoint,
+        stop: &std::sync::atomic::AtomicBool,
+        deadline: Instant,
+    ) -> Result<Self, LiveError> {
         use std::sync::atomic::Ordering;
         if stop.load(Ordering::Relaxed) {
             return Err(LiveError::Stopped);
         }
+        let host = endpoint.host.as_str();
+        let addrs = resolve_addrs(host, endpoint.port, deadline)?;
+        let mut tcp: Option<TcpStream> = None;
+        let mut last_err: Option<std::io::Error> = None;
+        for addr in addrs {
+            if stop.load(Ordering::Relaxed) {
+                return Err(LiveError::Stopped);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match TcpStream::connect_timeout(&addr, remaining.min(TCP_CONNECT_TIMEOUT)) {
+                Ok(s) => {
+                    tcp = Some(s);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let tcp = match tcp {
+            Some(s) => s,
+            None => {
+                if Instant::now() >= deadline
+                    || last_err
+                        .as_ref()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut)
+                {
+                    return Err(LiveError::Timeout(format!("Connection to {host} timed out")));
+                }
+                let why = last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "no address to connect to".into());
+                return Err(LiveError::Network(format!("Could not connect to {host}: {why}")));
+            }
+        };
+        let _ = tcp.set_nodelay(true);
+
+        // TLS handshake: bounded by its own timeout and the overall deadline.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(LiveError::Timeout(CONNECT_TIMEOUT_MSG.into()));
+        }
+        let tls_timeout = remaining.min(TLS_HANDSHAKE_TIMEOUT);
+        let _ = tcp.set_read_timeout(Some(tls_timeout));
+        let _ = tcp.set_write_timeout(Some(tls_timeout));
+        let connector = native_tls::TlsConnector::builder()
+            .build()
+            .map_err(|e| LiveError::Network(format!("TLS setup failed: {e}")))?;
+        let started = Instant::now();
+        let tls = match connector.connect(host, tcp) {
+            Ok(s) => s,
+            Err(native_tls::HandshakeError::WouldBlock(_)) => {
+                return Err(LiveError::Timeout(format!(
+                    "TLS handshake with {host} timed out"
+                )));
+            }
+            Err(native_tls::HandshakeError::Failure(e)) => {
+                let timed_out =
+                    started.elapsed() >= tls_timeout.saturating_sub(Duration::from_millis(150));
+                if timed_out {
+                    return Err(LiveError::Timeout(format!(
+                        "TLS handshake with {host} timed out"
+                    )));
+                }
+                return Err(LiveError::Network(format!("Could not connect to {host}: {e}")));
+            }
+        };
+
+        // WebSocket upgrade, bounded by the remaining deadline.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(LiveError::Timeout(CONNECT_TIMEOUT_MSG.into()));
+        }
+        let ws_timeout = remaining.min(TLS_HANDSHAKE_TIMEOUT);
+        let _ = tls.get_ref().set_read_timeout(Some(ws_timeout));
+        let _ = tls.get_ref().set_write_timeout(Some(ws_timeout));
         let url = format!("wss://{}:{}{}", endpoint.host, endpoint.port, WS_PATH);
-        let (mut ws, _resp) = tungstenite::connect(url).map_err(|e| {
-            LiveError::Network(format!("Could not connect to {}: {e}", endpoint.host))
+        let stream = tungstenite::stream::MaybeTlsStream::NativeTls(tls);
+        let (mut ws, _resp) = tungstenite::client(url.as_str(), stream).map_err(|e| {
+            let msg = e.to_string().to_ascii_lowercase();
+            if Instant::now() >= deadline || msg.contains("timed out") || msg.contains("would block")
+            {
+                LiveError::Timeout(format!("Connection to {} timed out", endpoint.host))
+            } else {
+                LiveError::Network(format!("Could not connect to {}: {e}", endpoint.host))
+            }
         })?;
         if let tungstenite::stream::MaybeTlsStream::NativeTls(tls) = ws.get_mut() {
             let _ = tls.get_mut().set_read_timeout(Some(Duration::from_millis(250)));
@@ -700,7 +875,15 @@ impl LiveSession {
             trading_inited: false,
         };
         s.send_frame(CMD_HELLO, &[0u8; 64])?;
-        let resp = s.recv_frame(CMD_HELLO, Duration::from_secs(12), stop)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(LiveError::Timeout(CONNECT_TIMEOUT_MSG.into()));
+        }
+        let resp = s.recv_frame(
+            CMD_HELLO,
+            remaining.min(Duration::from_secs(12)),
+            stop,
+        )?;
         if resp.status != 0 || resp.payload.len() < 98 {
             return Err(LiveError::Protocol(
                 "Handshake with the broker's web terminal failed".into(),
@@ -794,6 +977,29 @@ impl LiveSession {
         self.recv_frame(cmd, timeout, stop)
     }
 
+    /// Like [`LiveSession::request`], capping the wait so it also respects an overall
+    /// connect deadline.
+    fn request_until(
+        &mut self,
+        cmd: u16,
+        payload: &[u8],
+        base_timeout: Duration,
+        deadline: Option<Instant>,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<Frame, LiveError> {
+        let timeout = match deadline {
+            Some(d) => {
+                let remaining = d.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(LiveError::Timeout(CONNECT_TIMEOUT_MSG.into()));
+                }
+                base_timeout.min(remaining)
+            }
+            None => base_timeout,
+        };
+        self.request(cmd, payload, timeout, stop)
+    }
+
     /// Password login (cmd 28). Investor (read-only) passwords work here.
     pub fn login(
         &mut self,
@@ -802,10 +1008,28 @@ impl LiveSession {
         host: &str,
         stop: &std::sync::atomic::AtomicBool,
     ) -> Result<(), LiveError> {
+        self.login_until(login, password, host, stop, None)
+    }
+
+    /// Like [`LiveSession::login`], bounded by an optional overall deadline.
+    pub fn login_until(
+        &mut self,
+        login: i64,
+        password: &str,
+        host: &str,
+        stop: &std::sync::atomic::AtomicBool,
+        deadline: Option<Instant>,
+    ) -> Result<(), LiveError> {
         let mut device = [0u8; 16];
         getrandom::fill(&mut device).map_err(|e| LiveError::Protocol(format!("RNG failed: {e}")))?;
         let payload = build_login_payload(login, password, &device, host);
-        let resp = self.request(CMD_LOGIN, &payload, Duration::from_secs(15), stop)?;
+        let resp = self.request_until(
+            CMD_LOGIN,
+            &payload,
+            Duration::from_secs(15),
+            deadline,
+            stop,
+        )?;
         if resp.status != 0 {
             return Err(LiveError::Auth(format!(
                 "Login rejected (code {}). Check the account number, password and server — an investor (read-only) password also works.",
@@ -819,7 +1043,15 @@ impl LiveSession {
         &mut self,
         stop: &std::sync::atomic::AtomicBool,
     ) -> Result<LiveAccountInfo, LiveError> {
-        let resp = self.request(CMD_ACCOUNT, &[], Duration::from_secs(12), stop)?;
+        self.account_info_until(stop, None)
+    }
+
+    pub fn account_info_until(
+        &mut self,
+        stop: &std::sync::atomic::AtomicBool,
+        deadline: Option<Instant>,
+    ) -> Result<LiveAccountInfo, LiveError> {
+        let resp = self.request_until(CMD_ACCOUNT, &[], Duration::from_secs(12), deadline, stop)?;
         if resp.status != 0 {
             return Err(LiveError::Protocol(format!(
                 "Account info request failed (code {})",
@@ -837,22 +1069,49 @@ impl LiveSession {
         to_ts: u32,
         stop: &std::sync::atomic::AtomicBool,
     ) -> Result<Vec<LiveDeal>, LiveError> {
+        self.history_until(from_ts, to_ts, stop, None)
+    }
+
+    /// Like [`LiveSession::history`], bounded by an optional overall deadline.
+    pub fn history_until(
+        &mut self,
+        from_ts: u32,
+        to_ts: u32,
+        stop: &std::sync::atomic::AtomicBool,
+        deadline: Option<Instant>,
+    ) -> Result<Vec<LiveDeal>, LiveError> {
         // The web terminal opens the trading session (INIT_TRADING, read-only snapshot of
         // open positions/orders) before asking for history; some servers ignore HISTORY
         // until then. Failure here is non-fatal — the HISTORY reply is authoritative.
         if !self.trading_inited {
             self.trading_inited = true;
-            let _ = self.request(CMD_INIT_TRADING, &[], Duration::from_secs(8), stop);
+            let _ = self.request_until(
+                CMD_INIT_TRADING,
+                &[],
+                Duration::from_secs(8),
+                deadline,
+                stop,
+            );
         }
         let mut payload = Vec::with_capacity(8);
         payload.extend_from_slice(&from_ts.to_le_bytes());
         payload.extend_from_slice(&to_ts.to_le_bytes());
         // The first HISTORY request after login is sometimes dropped by the web terminal
         // host (no reply, later ones answer instantly), so retry once on timeout.
-        let resp = match self.request(CMD_HISTORY, &payload, Duration::from_millis(1500), stop) {
-            Err(LiveError::Timeout(_)) => {
-                self.request(CMD_HISTORY, &payload, Duration::from_secs(20), stop)?
-            }
+        let resp = match self.request_until(
+            CMD_HISTORY,
+            &payload,
+            Duration::from_millis(1500),
+            deadline,
+            stop,
+        ) {
+            Err(LiveError::Timeout(_)) => self.request_until(
+                CMD_HISTORY,
+                &payload,
+                Duration::from_secs(20),
+                deadline,
+                stop,
+            )?,
             other => other?,
         };
         // Some servers answer an empty history with status 1 and no payload; mt5direct
@@ -888,11 +1147,12 @@ pub fn fetch_once(
     password: &str,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<LiveSnapshot, LiveError> {
-    let endpoint = resolve_server(server)?;
-    let mut session = LiveSession::open(&endpoint, stop)?;
-    session.login(login, password, &endpoint.host, stop)?;
-    let account = session.account_info(stop)?;
-    let deals = session.history(0, 0, stop)?;
+    let deadline = Instant::now() + CONNECT_DEADLINE;
+    let endpoint = resolve_server_until(server, deadline)?;
+    let mut session = LiveSession::open_until(&endpoint, stop, deadline)?;
+    session.login_until(login, password, &endpoint.host, stop, Some(deadline))?;
+    let account = session.account_info_until(stop, Some(deadline))?;
+    let deals = session.history_until(0, 0, stop, Some(deadline))?;
     session.logout(stop);
     Ok(LiveSnapshot {
         account,
@@ -920,20 +1180,35 @@ pub fn keyring_set(login: &str, server: &str, password: &str) -> Result<(), Stri
         .map_err(|e| format!("Could not save password to keyring: {e}"))
 }
 
-/// Load the saved MT5 password, if any.
-pub fn keyring_get(login: &str, server: &str) -> Option<String> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &keyring_user(login, server)).ok()?;
+/// Load the saved MT5 password, distinguishing "no saved password" from a keyring
+/// error so the worker can explain why it needs the password again.
+pub fn keyring_lookup(login: &str, server: &str) -> Result<Option<String>, String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &keyring_user(login, server))
+        .map_err(|e| format!("Keyring unavailable: {e}"))?;
     match entry.get_password() {
-        Ok(p) => Some(p),
-        Err(keyring::Error::NoEntry) => None,
-        Err(_) => None,
+        Ok(p) => Ok(Some(p)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("Could not read the saved password from the keyring: {e}")),
+    }
+}
+
+/// Load the saved MT5 password, if any (errors collapse to `None`).
+pub fn keyring_get(login: &str, server: &str) -> Option<String> {
+    keyring_lookup(login, server).ok().flatten()
+}
+
+/// Remove the saved MT5 password. A missing entry counts as success.
+pub fn keyring_remove(login: &str, server: &str) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &keyring_user(login, server))
+        .map_err(|e| format!("Keyring unavailable: {e}"))?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("Could not remove the saved password: {e}")),
     }
 }
 
 pub fn keyring_delete(login: &str, server: &str) {
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_user(login, server)) {
-        let _ = entry.delete_credential();
-    }
+    let _ = keyring_remove(login, server);
 }
 
 // ---------------------------------------------------------------------------
@@ -1178,6 +1453,47 @@ mod tests {
         assert!(snap.account.balance > 0.0);
         assert!(!snap.account.currency.is_empty());
         println!("deals: {}", snap.deals.len());
+    }
+
+    #[test]
+    fn resolve_unknown_server_respects_an_expired_deadline() {
+        let t = Instant::now();
+        let res = resolve_server_until("NoSuchBroker-X", Instant::now() - Duration::from_millis(1));
+        assert!(matches!(res, Err(LiveError::Timeout(_))), "got {res:?}");
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn connection_refused_is_reported_without_hanging() {
+        // Bind then drop a local listener so the port refuses connections immediately.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let ep = Endpoint {
+            host: "127.0.0.1".into(),
+            port,
+            server: "test".into(),
+            broker: String::new(),
+            build: 0,
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let t = Instant::now();
+        let res = LiveSession::open_until(&ep, &stop, Instant::now() + CONNECT_DEADLINE);
+        let err = res.err();
+        assert!(matches!(err, Some(LiveError::Network(_))), "got {err:?}");
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    #[ignore]
+    fn keyring_probe_from_env() {
+        let login = std::env::var("TRADERLOG_KEYRING_LOGIN").expect("login");
+        let server = std::env::var("TRADERLOG_KEYRING_SERVER").expect("server");
+        match keyring_lookup(&login, &server) {
+            Ok(Some(p)) => println!("keyring: found ({} chars)", p.len()),
+            Ok(None) => println!("keyring: missing"),
+            Err(e) => println!("keyring: error {e}"),
+        }
     }
 
     #[test]

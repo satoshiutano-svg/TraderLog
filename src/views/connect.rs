@@ -1,6 +1,7 @@
 //! Shared MT5 connect form (Accounts page, account modal + onboarding wizard).
 
 use crate::app::App;
+use crate::live_worker::LiveState;
 use crate::theme::*;
 use eframe::egui::{self, CornerRadius, RichText, Sense, Stroke, Ui};
 
@@ -9,14 +10,16 @@ pub struct ConnectOutcome {
     pub cancelled: bool,
 }
 
-/// Inline live-sync progress line: dot + status text ("Connecting to FusionMarkets-Live…").
+/// Inline live-sync progress line: dot + status text ("Signing in…", "Reconnecting to …")
+/// and, while reconnecting, the actual network error underneath.
 pub fn live_progress(app: &App, ui: &mut Ui) {
     let (label, col) = app.live_badge();
     let text = app.live_status_text();
     let breathing = matches!(
-        label,
-        "LIVE" | "SYNCING" | "CONNECTING"
+        app.live_state,
+        LiveState::Live | LiveState::Connecting | LiveState::Reconnecting
     );
+    let _ = label;
     let k = pulse(ui.ctx(), breathing);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
@@ -28,6 +31,16 @@ pub fn live_progress(app: &App, ui: &mut Ui) {
         );
         ui.label(RichText::new(text).font(font_regular(12.0)).color(col));
     });
+    if app.live_state == LiveState::Reconnecting && !app.live_detail.trim().is_empty() {
+        ui.add(
+            egui::Label::new(
+                RichText::new(app.live_detail.trim())
+                    .font(font_regular(11.0))
+                    .color(MUTED),
+            )
+            .wrap(),
+        );
+    }
 }
 
 fn field_error(ui: &mut Ui, msg: &str) {
@@ -294,6 +307,10 @@ pub fn connect_form(
                 }
             }
         });
+        if app.conn_pending {
+            ui.add_space(4.0);
+            live_progress(app, ui);
+        }
     });
 
     if app.conn_focus_pending {
@@ -318,12 +335,8 @@ pub fn connect_form(
         }
     }
     if cancel {
-        app.conn_show_form = false;
-        app.conn_error.clear();
-        app.conn_err_field = 0;
-        app.conn_password.clear();
-        app.conn_pending = false;
-        app.conn_focus_pending = false;
+        // Stops a pending connect attempt (if any) and closes the form.
+        app.cancel_connect_form();
         outcome.cancelled = true;
     }
     if want_connect && !app.conn_pending {

@@ -34,8 +34,11 @@ that actually improve your trading.
   (2,800+ bundled server names), account number and password (investor / read-only password works,
   optional "Remember password" in GNOME Keyring). A pure-Rust background worker speaks the broker's
   WebTerminal protocol directly over TLS — no MT5 terminal, no Wine, no Go/Python helper — and
-  auto-syncs balance + closed deals every 60 s (Sync now for instant refresh). Read-only commands
-  only; passwords never touch SQLite or logs. Manual fallback under "Manual sync & import": a
+  auto-syncs balance + closed deals every 60 s (Sync now for instant refresh). Connects are
+  bounded (25 s deadline, TCP/TLS/DNS timeouts, backoff on retry) with live progress phases and a
+  Cancel that always stops a pending attempt; refreshes after the first snapshot only request
+  newer deals (24 h overlap, duplicates ignored), and keyring reads/writes run off the UI thread.
+  Read-only commands only; passwords never touch SQLite or logs. Manual fallback under "Manual sync & import": a
   watched folder for statements and the bundled `TraderLogSync.mq5` EA spool, plus HTML/CSV/JSONL
   import. Re-imports are incremental (deals stored by ticket, positions rebuilt and upserted).
 - **Settings** — accounts manager (add / edit / switch / delete: name, broker, MT5 login, server,
@@ -81,8 +84,8 @@ Or use the helper scripts:
 ### Install on Linux (.deb)
 
 ```bash
-./package-deb.sh                                    # icons + release build + dist/traderlog_0.1.2_amd64.deb
-sudo apt install ./dist/traderlog_0.1.2_amd64.deb   # binary, icon, menu entry, AppStream metadata
+./package-deb.sh                                    # icons + release build + dist/traderlog_0.1.3_amd64.deb
+sudo apt install ./dist/traderlog_0.1.3_amd64.deb   # binary, icon, menu entry, AppStream metadata
 gtk-launch traderlog                                # or pick TraderLog in Applications
 ```
 

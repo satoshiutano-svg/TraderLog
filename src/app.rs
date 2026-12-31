@@ -4,7 +4,7 @@ use crate::db::Db;
 use crate::demo;
 use crate::metrics;
 use crate::model::*;
-use crate::live_worker::{LiveMsg, LiveState, LiveWorker};
+use crate::live_worker::{LiveMsg, LiveStage, LiveState, LiveWorker};
 use crate::mt5;
 use crate::mt5_live;
 use crate::theme;
@@ -13,7 +13,7 @@ use eframe::egui::{self, Align, Align2, CornerRadius, Layout, RichText, Sense};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TradeSort {
@@ -133,12 +133,20 @@ pub struct App {
     pub live: Option<LiveWorker>,
     pub live_account_id: i64,
     pub live_state: LiveState,
+    /// Last error / explanation from the worker (shown under "Reconnecting…").
     pub live_detail: String,
+    /// True while a refresh is in flight (set by worker "Syncing" or Sync now).
+    pub live_syncing: bool,
+    /// Current phase of a connect attempt ("Signing in…", "Loading history…").
+    pub live_stage: Option<LiveStage>,
     pub live_balance: f64,
     pub live_synced_at: i64,
     pub live_got_snapshot: bool,
     pub live_passwords: HashMap<i64, String>,
     pub live_restart_pending: bool,
+    /// Background keyring task results (error toasts) — drained each frame.
+    keyring_tx: mpsc::Sender<String>,
+    keyring_rx: mpsc::Receiver<String>,
     // connect form
     pub conn_server: String,
     pub conn_login: String,
@@ -222,6 +230,7 @@ pub struct App {
     pub shot_saved: Arc<AtomicBool>,
     shot_live_start: Option<std::time::Instant>,
     shot_started: Option<std::time::Instant>,
+    shot_cancel_start: Option<std::time::Instant>,
 }
 
 impl App {
@@ -271,6 +280,7 @@ impl App {
             .map(|a| a.currency.clone())
             .unwrap_or_else(|| "USD".into());
 
+        let (keyring_tx, keyring_rx) = mpsc::channel::<String>();
         let now_local = metrics::local_dt(now, tz);
         use chrono::Datelike;
         let cal_year = now_local.year();
@@ -346,11 +356,15 @@ impl App {
             live_account_id: 0,
             live_state: LiveState::Offline,
             live_detail: String::new(),
+            live_syncing: false,
+            live_stage: None,
             live_balance: 0.0,
             live_synced_at: 0,
             live_got_snapshot: false,
             live_passwords: HashMap::new(),
             live_restart_pending: true,
+            keyring_tx,
+            keyring_rx,
             conn_server: String::new(),
             conn_login: String::new(),
             conn_password: String::new(),
@@ -415,6 +429,7 @@ impl App {
             shot_saved: Arc::new(AtomicBool::new(false)),
             shot_live_start: None,
             shot_started: None,
+            shot_cancel_start: None,
         };
         app.reload();
         if let Ok(p) = std::env::var("TRADERLOG_PAGE") {
@@ -559,6 +574,30 @@ impl App {
         }
         if let Ok(v) = std::env::var("TRADERLOG_CONN_LOGIN") {
             app.conn_login = v;
+        }
+        if let Ok(v) = std::env::var("TRADERLOG_CONN_PASSWORD") {
+            app.conn_password = v;
+        }
+        if std::env::var("TRADERLOG_CONN_KEYRING").is_ok() && app.conn_password.is_empty() {
+            // QA hook: prefill the connect form from the system keyring (never logged).
+            let raw = app.conn_server.trim().to_string();
+            let server = mt5_live::search_servers(&raw, 50)
+                .into_iter()
+                .find(|s| s.eq_ignore_ascii_case(&raw))
+                .unwrap_or(raw);
+            let login = app.conn_login.trim().trim_start_matches('#').to_string();
+            if let Some(pw) = mt5_live::keyring_get(&login, &server) {
+                app.conn_password = pw;
+            }
+        }
+        if std::env::var("TRADERLOG_CONN_FORGET").is_ok() {
+            // QA hook: do not touch the keyring when testing bad credentials.
+            app.conn_remember = false;
+        }
+        if std::env::var("TRADERLOG_CONN_SUBMIT").is_ok() {
+            // QA hook: press Connect as soon as the window opens.
+            let ctx = cc.egui_ctx.clone();
+            app.connect_live(&ctx, true);
         }
         if std::env::var("TRADERLOG_TOAST").is_ok() {
             app.toast("Trade notes saved");
@@ -900,11 +939,15 @@ impl App {
     // ---------- live MT5 sync ----------
 
     /// Start (or restart) the background live worker for the active account.
+    /// Passwords come from the session cache, or the worker loads them from the keyring
+    /// on its own thread — the UI thread never touches the keyring here.
     pub fn restart_live(&mut self, ctx: &egui::Context) {
         self.live = None;
         self.live_account_id = 0;
         self.live_state = LiveState::Offline;
         self.live_detail.clear();
+        self.live_stage = None;
+        self.live_syncing = false;
         self.live_got_snapshot = false;
         let Some(a) = self.accounts.iter().find(|a| a.id == self.account_id).cloned() else {
             self.live_balance = 0.0;
@@ -925,38 +968,46 @@ impl App {
             self.live_detail = "Not linked to MT5 yet".into();
             return;
         }
-        let pw = self
-            .live_passwords
-            .get(&a.id)
-            .cloned()
-            .or_else(|| mt5_live::keyring_get(&a.login, &a.server));
-        let Some(pw) = pw else {
-            self.live_detail = "Enter your password to go live".into();
-            if self.conn_server.trim().is_empty() {
-                self.conn_server = a.server.clone();
-            }
-            if self.conn_login.trim().is_empty() {
-                self.conn_login = a.login.clone();
-            }
-            self.conn_show_form = true;
-            return;
-        };
+        let pw = self.live_passwords.get(&a.id).cloned();
+        // Resume from the newest stored deal so reconnects/restarts fetch only newer deals.
+        let history_from = self
+            .db
+            .max_deal_time_ms(a.id)
+            .map(|ms| (ms.max(0) / 1000) as u32);
         self.live_account_id = a.id;
         self.live_state = LiveState::Connecting;
-        self.live_detail = "Connecting to MT5...".into();
-        self.live = Some(LiveWorker::spawn(
+        match LiveWorker::spawn(
             a.server.clone(),
             a.login.clone(),
             pw,
+            history_from,
             ctx.clone(),
             60,
-        ));
+        ) {
+            Ok(w) => self.live = Some(w),
+            Err(e) => {
+                let msg = format!("Couldn't start live sync: {e}");
+                self.live_account_id = 0;
+                self.live_state = LiveState::Offline;
+                self.live_detail = msg.clone();
+                if self.conn_pending {
+                    self.conn_pending = false;
+                    self.conn_err_field = 0;
+                    self.conn_focus_pending = true;
+                    self.conn_error = msg.clone();
+                }
+                self.toast_error(msg);
+            }
+        }
     }
 
-    /// Drain worker events without blocking. Only called while the UI paints, and the
-    /// worker wakes egui on every message — no timers, no polling.
+    /// Drain worker messages and background keyring results without blocking. Only
+    /// called while the UI paints, and the worker wakes egui on every message.
     pub fn drain_live(&mut self, ctx: &egui::Context) {
         let _ = ctx;
+        while let Ok(note) = self.keyring_rx.try_recv() {
+            self.toast_error(note);
+        }
         let mut msgs = Vec::new();
         if let Some(w) = &self.live {
             while let Ok(m) = w.rx.try_recv() {
@@ -965,41 +1016,133 @@ impl App {
         }
         for m in msgs {
             match m {
+                LiveMsg::Stage(stage) => {
+                    self.live_stage = Some(stage);
+                }
+                LiveMsg::Syncing => {
+                    self.live_syncing = true;
+                }
                 LiveMsg::State { state, detail } => {
                     let prev = self.live_state;
                     self.live_state = state;
-                    self.live_detail = detail;
-                    if state == LiveState::AuthFailed && prev != LiveState::AuthFailed {
-                        if self.conn_pending {
-                            self.conn_pending = false;
-                            self.conn_err_field = 3;
-                            self.conn_focus_pending = true;
-                            self.conn_error =
-                                "Couldn't sign in — check your investor password".into();
+                    self.live_detail = detail.clone();
+                    match state {
+                        LiveState::Live => {
+                            self.live_stage = None;
                         }
-                        self.toast_error("MT5 sign-in failed — check your investor password");
-                    } else if state == LiveState::Offline
-                        && prev != LiveState::Offline
-                        && self.conn_pending
-                    {
-                        self.conn_pending = false;
-                        self.conn_err_field = 0;
-                        self.conn_focus_pending = true;
-                        self.conn_error = if self.live_detail.trim().is_empty() {
-                            "Couldn't reach the MT5 server".into()
-                        } else {
-                            self.live_detail.clone()
-                        };
-                        self.toast_error("Couldn't reach the MT5 server");
+                        LiveState::Connecting => {
+                            self.live_stage = None;
+                            self.live_syncing = false;
+                        }
+                        LiveState::NeedsPassword => {
+                            self.live_stage = None;
+                            self.live_syncing = false;
+                            if self.conn_pending {
+                                self.conn_pending = false;
+                                self.conn_err_field = 3;
+                                self.conn_error = "Enter your investor password".into();
+                            } else {
+                                self.open_password_prompt(if detail.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(detail.as_str())
+                                });
+                            }
+                            if !detail.trim().is_empty() {
+                                self.toast_error(detail.clone());
+                            }
+                        }
+                        LiveState::AuthFailed => {
+                            self.live_stage = None;
+                            self.live_syncing = false;
+                            if prev != LiveState::AuthFailed {
+                                if self.conn_pending {
+                                    self.conn_pending = false;
+                                    self.conn_err_field = 3;
+                                    self.conn_focus_pending = true;
+                                    self.conn_error =
+                                        "Couldn't sign in — check your investor password".into();
+                                }
+                                self.toast_error(
+                                    "MT5 sign-in failed — check your investor password",
+                                );
+                            }
+                        }
+                        LiveState::Reconnecting => {
+                            self.live_stage = None;
+                            self.live_syncing = false;
+                            if self.conn_pending {
+                                // Unlock the connect modal: don't make the user wait for a
+                                // background retry loop that may take minutes.
+                                self.conn_pending = false;
+                                self.conn_err_field = 0;
+                                self.conn_focus_pending = true;
+                                let msg = if detail.trim().is_empty() {
+                                    "Couldn't reach the MT5 server".to_string()
+                                } else {
+                                    detail.clone()
+                                };
+                                self.conn_error = msg;
+                                // Short toast; the full explanation stays inline in the form.
+                                self.toast_error("Couldn't reach the MT5 server");
+                            }
+                        }
+                        LiveState::Offline => {
+                            self.live_stage = None;
+                            self.live_syncing = false;
+                            if prev != LiveState::Offline {
+                                if self.conn_pending {
+                                    self.conn_pending = false;
+                                    self.conn_err_field = 0;
+                                    self.conn_focus_pending = true;
+                                    let msg = if detail.trim().is_empty() {
+                                        "Couldn't reach the MT5 server".to_string()
+                                    } else {
+                                        detail.clone()
+                                    };
+                                    self.conn_error = msg.clone();
+                                    self.toast_error(msg);
+                                } else if !detail.trim().is_empty() {
+                                    // Worker panicked or stopped unexpectedly.
+                                    self.toast_error(detail.clone());
+                                }
+                            }
+                        }
                     }
                 }
                 LiveMsg::Snapshot {
                     account,
                     deals,
                     endpoint: _,
-                } => self.apply_live_snapshot(account, deals),
+                } => {
+                    self.live_syncing = false;
+                    self.live_stage = None;
+                    self.live_state = LiveState::Live;
+                    self.apply_live_snapshot(account, deals);
+                }
             }
         }
+    }
+
+    /// Prefill the inline connect form for the active account with a password prompt.
+    fn open_password_prompt(&mut self, detail: Option<&str>) {
+        self.conn_show_form = true;
+        if let Some(a) = self.accounts.iter().find(|a| a.id == self.account_id).cloned() {
+            self.conn_server = a.server.clone();
+            self.conn_login = a.login.clone();
+        }
+        self.conn_password.clear();
+        match detail {
+            Some(msg) => {
+                self.conn_error = msg.to_string();
+                self.conn_err_field = 0;
+            }
+            None => {
+                self.conn_error = "Enter your password to start live sync".into();
+                self.conn_err_field = 3;
+            }
+        }
+        self.conn_focus_pending = true;
     }
 
     fn apply_live_snapshot(&mut self, info: mt5_live::LiveAccountInfo, deals: Vec<mt5_live::LiveDeal>) {
@@ -1008,7 +1151,6 @@ impl App {
             return;
         }
         let now = metrics::now_ms();
-        let deal_count = deals.len();
         // Onboarding: show the real broker balance in the quick-setup step if the user
         // has not typed their own number yet.
         if self.onboard_open
@@ -1074,15 +1216,17 @@ impl App {
                 }
             }
         }
+        let trades_changed = new_trades + updated_trades > 0;
 
         // Refresh account metadata from the broker (currency, demo/real, company).
-        let net: f64 = self
-            .db
-            .load_trades()
-            .into_iter()
-            .filter(|t| t.account_id == id && t.is_closed())
-            .map(|t| t.pnl)
-            .sum();
+        // Only compute net closed P&L once, via SQL, when the starting balance is first derived.
+        let initial_key = format!("live_initial_set:{id}");
+        let need_initial = self.db.get_setting(&initial_key).is_none();
+        let net = if need_initial {
+            self.db.account_closed_pnl(id)
+        } else {
+            0.0
+        };
         let mut changed = false;
         let mut initial_changed = false;
         if let Some(acc) = self.accounts.iter_mut().find(|a| a.id == id) {
@@ -1098,8 +1242,7 @@ impl App {
                 acc.broker = info.company.clone();
                 changed = true;
             }
-            let initial_key = format!("live_initial_set:{id}");
-            if self.db.get_setting(&initial_key).is_none() {
+            if need_initial {
                 let initial = (info.balance - net).max(0.0);
                 if (acc.initial_balance - initial).abs() > 0.005 {
                     acc.initial_balance = initial;
@@ -1115,16 +1258,20 @@ impl App {
         }
         self.accounts = self.db.load_accounts();
         let active = id == self.account_id;
-        if active && (new_trades + updated_trades > 0 || initial_changed) {
+        if active && trades_changed {
             if let Some(a) = self.accounts.iter().find(|a| a.id == id) {
                 self.initial_balance = a.initial_balance;
                 self.balance_edit = a.initial_balance;
                 self.currency = theme::currency_symbol(&a.currency);
             }
             self.reload();
-        } else if changed && active {
+        } else if active && (changed || initial_changed) {
             if let Some(a) = self.accounts.iter().find(|a| a.id == id) {
                 self.currency = theme::currency_symbol(&a.currency);
+                if initial_changed {
+                    self.initial_balance = a.initial_balance;
+                    self.balance_edit = a.initial_balance;
+                }
             }
             self.recompute();
         }
@@ -1158,9 +1305,39 @@ impl App {
                     if new_trades == 1 { "" } else { "s" }
                 )
             } else {
-                format!("Connected to {server} · {deal_count} deals synced")
+                format!("Connected to {server} · synced")
             };
             self.toast(msg);
+        }
+    }
+
+    /// Save or remove a keyring entry on a short-lived background thread so Secret
+    /// Service latency never freezes the window. Failures arrive as error toasts.
+    fn spawn_keyring_task(
+        &mut self,
+        ctx: &egui::Context,
+        label: &'static str,
+        login: String,
+        server: String,
+        password: Option<String>,
+    ) {
+        let tx = self.keyring_tx.clone();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("traderlog-keyring".into())
+            .spawn(move || {
+                let res = match password {
+                    Some(pw) => mt5_live::keyring_set(&login, &server, &pw),
+                    None => mt5_live::keyring_remove(&login, &server),
+                };
+                if let Err(e) = res {
+                    if tx.send(format!("{label}: {e}")).is_ok() {
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            self.toast_error(format!("{label}: could not start keyring task: {e}"));
         }
     }
 
@@ -1243,15 +1420,24 @@ impl App {
             }
         };
         self.accounts = self.db.load_accounts();
-        let keyring_note = if self.conn_remember {
-            match mt5_live::keyring_set(&login, &server, &password) {
-                Ok(()) => String::new(),
-                Err(e) => format!("Password not saved: {e}"),
-            }
+        // Keyring save/delete runs off the UI thread; failures become toasts.
+        if self.conn_remember {
+            self.spawn_keyring_task(
+                ctx,
+                "Password not saved",
+                login.clone(),
+                server.clone(),
+                Some(password.clone()),
+            );
         } else {
-            mt5_live::keyring_delete(&login, &server);
-            String::new()
-        };
+            self.spawn_keyring_task(
+                ctx,
+                "Saved password not removed",
+                login.clone(),
+                server.clone(),
+                None,
+            );
+        }
         self.live_passwords.insert(id, password);
         self.conn_error.clear();
         self.conn_err_field = 0;
@@ -1260,13 +1446,16 @@ impl App {
         } else {
             self.switch_account(id);
         }
+        self.conn_pending = keep_open;
         self.restart_live(ctx);
         self.live_restart_pending = false;
         if keep_open {
             // Stay in the form while the worker signs in; drain_live closes it on the
-            // first snapshot, or surfaces the failure inline on this form.
-            self.conn_pending = true;
+            // first snapshot, or surfaces the failure inline and unlocks it. If the
+            // worker could not spawn, restart_live already cleared conn_pending and
+            // filled conn_error, so the form stays open with the error visible.
             self.conn_show_form = true;
+            self.conn_pending = self.live.is_some() && self.conn_pending;
         } else {
             self.conn_pending = false;
             self.conn_password.clear();
@@ -1275,47 +1464,86 @@ impl App {
             self.conn_name.clear();
             self.conn_show_form = false;
         }
-        if !keyring_note.is_empty() {
-            self.conn_error = keyring_note;
+    }
+
+    /// Cancel the connect form. If a connect attempt has not produced a snapshot yet
+    /// (pending, failed and retrying, or waiting for a password), stop its worker so it
+    /// doesn't keep retrying unseen. An already-synced live session keeps running.
+    pub fn cancel_connect_form(&mut self) {
+        self.conn_pending = false;
+        self.conn_show_form = false;
+        self.conn_error.clear();
+        self.conn_err_field = 0;
+        self.conn_password.clear();
+        self.conn_focus_pending = false;
+        self.conn_sugg_idx = 0;
+        if self.live.is_some() && !self.live_got_snapshot {
+            self.live = None;
+            self.live_state = LiveState::Offline;
+            self.live_detail = "Connection cancelled".into();
+            self.live_stage = None;
+            self.live_syncing = false;
         }
     }
 
     /// Stop live sync and forget the saved password for the active account.
-    pub fn disconnect_live(&mut self) {
+    pub fn disconnect_live(&mut self, ctx: &egui::Context) {
         if let Some(a) = self.accounts.iter().find(|a| a.id == self.account_id).cloned() {
-            mt5_live::keyring_delete(&a.login, &a.server);
+            self.spawn_keyring_task(
+                ctx,
+                "Saved password not removed",
+                a.login.clone(),
+                a.server.clone(),
+                None,
+            );
             self.live_passwords.remove(&a.id);
         }
         self.live = None;
         self.live_got_snapshot = false;
         self.live_state = LiveState::Offline;
         self.live_detail = "Disconnected".into();
+        self.live_stage = None;
+        self.live_syncing = false;
         self.conn_show_form = false;
         self.conn_pending = false;
         self.conn_error.clear();
         self.conn_err_field = 0;
     }
 
-    /// Ask the worker for an immediate refresh (or open the form if we need a password).
-    pub fn sync_now_live(&mut self) {
+    /// Ask the worker for an immediate refresh (or start a new attempt / open the form
+    /// when we need a password).
+    pub fn sync_now_live(&mut self, ctx: &egui::Context) {
+        if self.live_state == LiveState::NeedsPassword {
+            self.open_password_prompt(None);
+            return;
+        }
+        if self.live.is_none() || self.live_state == LiveState::Offline {
+            if self.is_linked() {
+                self.restart_live(ctx);
+            } else {
+                self.conn_show_form = true;
+                if let Some(a) = self.accounts.iter().find(|a| a.id == self.account_id).cloned() {
+                    if self.conn_login.trim().is_empty() {
+                        self.conn_login = a.login;
+                    }
+                    if self.conn_server.trim().is_empty() {
+                        self.conn_server = a.server;
+                    }
+                }
+                self.conn_error = "Enter your password to start live sync".into();
+                self.conn_err_field = 0;
+            }
+            return;
+        }
         if let Some(w) = &self.live {
             w.request_sync();
-            if matches!(self.live_state, LiveState::Offline | LiveState::AuthFailed) {
-                self.live_state = LiveState::Connecting;
-            }
-            self.live_detail = "Syncing...".into();
-        } else {
-            self.conn_show_form = true;
-            if let Some(a) = self.accounts.iter().find(|a| a.id == self.account_id).cloned() {
-                if self.conn_login.trim().is_empty() {
-                    self.conn_login = a.login;
-                }
-                if self.conn_server.trim().is_empty() {
-                    self.conn_server = a.server;
-                }
-            }
-            self.conn_error = "Enter your password to start live sync".into();
         }
+        if self.live_state == LiveState::AuthFailed {
+            self.live_state = LiveState::Connecting;
+            self.live_detail.clear();
+            self.live_stage = Some(LiveStage::FindingServer);
+        }
+        self.live_syncing = matches!(self.live_state, LiveState::Live | LiveState::Connecting);
     }
 
     fn poll_folder(&mut self, kind: &str) -> bool {
@@ -1432,13 +1660,8 @@ impl App {
         self.acc_form_error.clear();
         self.acc_form_err_field = 0;
         self.acc_focus_pending = false;
-        self.conn_pending = false;
-        self.conn_error.clear();
-        self.conn_err_field = 0;
-        self.conn_focus_pending = false;
-        self.conn_sugg_idx = 0;
-        self.conn_show_form = false;
-        self.conn_password.clear();
+        // Closing/backing out while a connect attempt is pending stops that attempt.
+        self.cancel_connect_form();
     }
 
     pub fn save_account_form(&mut self) {
@@ -1639,7 +1862,7 @@ impl App {
         }
         match self.live_state {
             LiveState::Live => {
-                if self.live_detail.to_ascii_lowercase().contains("sync") {
+                if self.live_syncing {
                     ("SYNCING", theme::ACCENT)
                 } else {
                     ("LIVE", theme::GREEN)
@@ -1647,18 +1870,21 @@ impl App {
             }
             LiveState::Connecting | LiveState::Reconnecting => ("CONNECTING", theme::YELLOW),
             LiveState::AuthFailed => ("AUTH FAILED", theme::RED),
+            LiveState::NeedsPassword => ("PASSWORD", theme::YELLOW),
             LiveState::Offline => ("OFFLINE", theme::FAINT),
         }
     }
 
-    /// Human sentence for the current live-sync state ("Connecting to FusionMarkets-Live…").
+    /// Human sentence for the current live-sync state ("Signing in…", "Reconnecting to …").
     pub fn live_status_text(&self) -> String {
         let Some(a) = self.active_account() else {
             return "No account yet".into();
         };
         match self.live_state {
             LiveState::Live => {
-                if self.live_synced_at > 0 {
+                if self.live_syncing {
+                    format!("Syncing with {}…", a.server)
+                } else if self.live_synced_at > 0 {
                     format!(
                         "Live · synced {}",
                         theme::rel_time(self.live_synced_at, metrics::now_ms())
@@ -1667,14 +1893,25 @@ impl App {
                     "Live sync on".into()
                 }
             }
-            LiveState::Connecting => format!("Connecting to {}…", a.server),
-            LiveState::Reconnecting => format!("Reconnecting to {}…", a.server),
+            LiveState::Connecting => match self.live_stage {
+                Some(stage) => stage.label().to_string(),
+                None => format!("Connecting to {}…", a.server),
+            },
+            LiveState::Reconnecting => match self.live_stage {
+                Some(stage) => format!("Reconnecting — {}", stage.label()),
+                None => format!("Reconnecting to {}…", a.server),
+            },
             LiveState::AuthFailed => "Sign-in failed — check your password".into(),
+            LiveState::NeedsPassword => "Enter your password to go live".into(),
             LiveState::Offline => {
                 if !self.is_linked() {
                     "Local journal".into()
                 } else if self.live_detail.eq_ignore_ascii_case("disconnected") {
                     "Disconnected".into()
+                } else if !self.live_detail.trim().is_empty()
+                    && !self.live_detail.eq_ignore_ascii_case("not linked to mt5 yet")
+                {
+                    self.live_detail.clone()
                 } else {
                     "Offline".into()
                 }
@@ -2959,7 +3196,7 @@ impl App {
             match r {
                 Confirm::Confirmed => {
                     self.confirm_disconnect = false;
-                    self.disconnect_live();
+                    self.disconnect_live(&ctx);
                     self.toast("Live sync disconnected");
                 }
                 Confirm::Cancelled => self.confirm_disconnect = false,
@@ -3133,6 +3370,25 @@ impl eframe::App for App {
             self.restart_live(&ctx);
         }
         self.drain_live(&ctx);
+        // QA hook: cancel a pending connect after N ms (screenshot of the cancel state).
+        if let Ok(ms) = std::env::var("TRADERLOG_CONN_CANCEL_MS") {
+            if self.conn_pending {
+                let ms = ms.trim().parse::<u64>().unwrap_or(600);
+                let start = *self
+                    .shot_cancel_start
+                    .get_or_insert_with(std::time::Instant::now);
+                if start.elapsed() >= std::time::Duration::from_millis(ms) {
+                    self.shot_cancel_start = None;
+                    if self.acc_form_open {
+                        self.cancel_account_form();
+                    } else {
+                        self.cancel_connect_form();
+                    }
+                }
+            } else {
+                self.shot_cancel_start = None;
+            }
+        }
         self.sync_tick(&ctx);
         self.journal_tick(&ctx);
 
@@ -3280,6 +3536,35 @@ impl eframe::App for App {
                 if start.elapsed() < std::time::Duration::from_secs(28) {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                     return;
+                }
+            }
+            if let Ok(want) = std::env::var("TRADERLOG_WAIT_LIVE_STATE") {
+                let ready = match want.trim().to_ascii_lowercase().as_str() {
+                    "live" => self.live_got_snapshot,
+                    "auth" => self.live_state == LiveState::AuthFailed,
+                    "reconnecting" => self.live_state == LiveState::Reconnecting,
+                    "needs_password" => self.live_state == LiveState::NeedsPassword,
+                    "cancelled" => self.live_detail == "Connection cancelled",
+                    "failed" => {
+                        !self.conn_pending
+                            && matches!(
+                                self.live_state,
+                                LiveState::AuthFailed
+                                    | LiveState::Reconnecting
+                                    | LiveState::Offline
+                                    | LiveState::NeedsPassword
+                            )
+                    }
+                    _ => true,
+                };
+                if !ready {
+                    let start = *self
+                        .shot_live_start
+                        .get_or_insert_with(std::time::Instant::now);
+                    if start.elapsed() < std::time::Duration::from_secs(35) {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                        return;
+                    }
                 }
             }
             self.shot_frames += 1;

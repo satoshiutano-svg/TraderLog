@@ -424,7 +424,7 @@ fn live_card(app: &mut App, ui: &mut Ui, w: f32) {
         // Status line ("Connecting to FusionMarkets-Live…", "Live · synced 2m ago").
         ui.add_space(12.0);
         connect::live_progress(app, ui);
-        if matches!(state, LiveState::Connecting | LiveState::Reconnecting) {
+        if state == LiveState::Connecting {
             ui.add_space(3.0);
             ui.label(
                 RichText::new("This usually takes a few seconds.")
@@ -470,7 +470,9 @@ fn live_card(app: &mut App, ui: &mut Ui, w: f32) {
                     }
                 }
                 _ => {
-                    let sync_label = if state == LiveState::Offline
+                    let sync_label = if state == LiveState::NeedsPassword {
+                        "Enter password"
+                    } else if state == LiveState::Offline
                         && detail.eq_ignore_ascii_case("disconnected")
                     {
                         "Reconnect"
@@ -496,7 +498,7 @@ fn live_card(app: &mut App, ui: &mut Ui, w: f32) {
         });
 
         if want_sync {
-            app.sync_now_live();
+            app.sync_now_live(ui.ctx());
         }
         if want_change {
             app.conn_show_form = true;
@@ -573,11 +575,16 @@ fn connection_card(app: &mut App, ui: &mut Ui, w: f32, linked: bool) {
         ui.add(
             egui::Label::new(RichText::new(helper).font(font_regular(12.0)).color(MUTED)).wrap(),
         );
+        // The live card directly above already shows the status line while the form is
+        // open, so only repeat it when the card itself may be off-screen (none here).
+        // NeedsPassword is intentionally left out: the form's password-field error is
+        // the cue, and repeating the same sentence twice in one view is noise.
         if linked
             && matches!(
                 state,
                 LiveState::Connecting | LiveState::Reconnecting | LiveState::AuthFailed
             )
+            && !app.conn_show_form
         {
             ui.add_space(2.0);
             connect::live_progress(app, ui);

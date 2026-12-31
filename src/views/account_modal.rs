@@ -70,7 +70,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 ui.label(RichText::new(sub).font(font_regular(12.0)).color(MUTED));
             });
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if !(step == 1 && app.conn_pending) && close_button(ui).clicked() {
+                // Always closable: closing while connecting cancels the attempt.
+                if close_button(ui).clicked() {
                     flags.close = true;
                 }
             });
@@ -84,8 +85,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
     });
 
-    let pending = step == 1 && app.conn_pending;
-    if modal.should_close() && !pending {
+    if modal.should_close() {
         flags.close = true;
     }
     if flags.close {
@@ -93,10 +93,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     }
     if flags.back {
+        app.cancel_connect_form();
         app.add_modal_step = if step == 1 && !editing { 0 } else { 2 };
-        app.conn_error.clear();
-        app.conn_err_field = 0;
-        app.conn_pending = false;
         return;
     }
     if let Some(next) = flags.next_step {
@@ -238,22 +236,21 @@ fn connect_step(app: &mut App, ui: &mut Ui, width: f32, editing: bool, flags: &m
     let form_w = (width - 8.0).max(260.0);
     let _ = connect::connect_form(app, ui, form_w, "Connect", false);
 
-    if !app.conn_pending {
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if !editing && ghost_button(ui, "← Choose another method").clicked() {
-                flags.back = true;
-            } else if editing && ghost_button(ui, "Edit account details").clicked() {
-                flags.next_step = Some(2);
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        // Cancel / Back stay available while connecting — they stop the attempt.
+        if !editing && ghost_button(ui, "← Choose another method").clicked() {
+            flags.back = true;
+        } else if editing && ghost_button(ui, "Edit account details").clicked() {
+            flags.back = true;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ghost_button(ui, "Cancel").clicked() {
+                flags.close = true;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ghost_button(ui, "Cancel").clicked() {
-                    flags.close = true;
-                }
-            });
         });
-    }
+    });
 }
 
 // ---------- step 2: manual add/edit form ----------
