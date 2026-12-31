@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libgl1-mesa-dev \
+            libssl-dev \
+            pkg-config \
+            appstream \
+            desktop-file-utils
+
+      - name: Check
+        run: cargo check --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Test (qa-hooks feature)
+        run: cargo test --locked --features qa-hooks
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Validate packaging metadata
+        run: |
+          appstreamcli validate --no-net packaging/io.traderlog.TraderLog.metainfo.xml
+          desktop-file-validate packaging/traderlog.desktop
