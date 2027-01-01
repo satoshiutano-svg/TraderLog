@@ -1,3 +1,16 @@
+traderlog (0.1.5) unstable; urgency=medium
+
+  * Settings cleanup: removed the dead Risk per trade row, the duplicate
+    Starting balance row and the Save changes button. Timezone now saves
+    immediately when changed.
+  * Starting balance lives only in the account dialog, with click-and-type
+    money inputs instead of drag-to-change fields; MT5-linked accounts show
+    "Set by MT5 sync" because their balance comes from the broker.
+  * Onboarding quick setup drops the unused risk field and uses the same
+    type-in money field.
+
+ -- Ulfat Khan <trader@local>  Fri, 01 Jan 2027 00:25:00 +0500
+
 traderlog (0.1.4) unstable; urgency=medium
 
   * Insight engine (Reports -> Insights): plain-language findings from closed

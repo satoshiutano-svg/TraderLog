@@ -43,6 +43,11 @@
     <binary>traderlog</binary>
   </provides>
   <releases>
+    <release version="0.1.5" date="2027-01-01">
+      <description>
+        <p>Cleaned up Settings: timezone saves immediately, unused risk and duplicate balance rows are gone, and money fields are click-and-type inputs. Starting balance is edited in the account dialog only.</p>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-31">
       <description>
         <p>New Insights tab in Reports with plain-language findings: worst and best weekday, session and setup, trades after two or more straight losses, and loser hold-time patterns.</p>

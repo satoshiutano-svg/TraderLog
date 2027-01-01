@@ -372,13 +372,24 @@ fn manual_step(app: &mut App, ui: &mut Ui, width: f32, editing: bool, flags: &mu
                 // Unknown or half-typed codes: keep a neutral symbol instead of echoing the raw text.
                 _ => "$",
             };
-            crate::views::settings::styled_drag_money(
-                ui,
-                &mut app.acc_form_balance,
-                &sym,
-                bal_w,
-                34.0,
-            );
+            let linked = !app.acc_form_login.trim().is_empty()
+                || !app.acc_form_server.trim().is_empty();
+            if linked {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Set by MT5 sync")
+                        .font(font_regular(11.5))
+                        .color(FAINT),
+                );
+            } else {
+                crate::views::settings::money_input(
+                    ui,
+                    &mut app.acc_form_balance,
+                    &sym,
+                    bal_w,
+                    34.0,
+                );
+            }
             if err_field == 4 {
                 field_error(ui, &err_msg);
             }

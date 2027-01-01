@@ -288,7 +288,7 @@ fn step_setup(app: &mut App, ui: &mut Ui) {
     heading(
         ui,
         "Quick setup",
-        "Defaults for your journal. Change them anytime in Settings.",
+        "Defaults for your journal. You can change these later.",
     );
     if app.is_linked() && app.live_state != LiveState::Offline {
         connect::live_progress(app, ui);
@@ -319,42 +319,8 @@ fn step_setup(app: &mut App, ui: &mut Ui) {
 
     let sym = theme::currency_symbol(app.onboard_currency.trim());
     setup_row(ui, "Starting balance", "For return % and equity", |ui| {
-        ui.scope(|ui| {
-            style_drag_value(ui);
-            ui.add(
-                egui::DragValue::new(&mut app.onboard_balance)
-                    .speed(50.0)
-                    .range(0.0..=1_000_000_000.0)
-                    .fixed_decimals(2)
-                    .prefix(sym.clone()),
-            );
-        });
+        crate::views::settings::money_input(ui, &mut app.onboard_balance, &sym, 180.0, 36.0);
     });
-
-    setup_row(ui, "Risk per trade", "Shown as context in reports", |ui| {
-        ui.scope(|ui| {
-            style_drag_value(ui);
-            ui.add(
-                egui::DragValue::new(&mut app.onboard_risk)
-                    .speed(0.1)
-                    .range(0.1..=100.0)
-                    .fixed_decimals(1)
-                    .suffix("%"),
-            );
-        });
-    });
-}
-
-fn style_drag_value(ui: &mut Ui) {
-    ui.visuals_mut().widgets.inactive.bg_fill = FIELD;
-    ui.visuals_mut().widgets.inactive.weak_bg_fill = FIELD;
-    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    ui.visuals_mut().widgets.hovered.bg_fill = SURFACE_2;
-    ui.visuals_mut().widgets.hovered.weak_bg_fill = SURFACE_2;
-    ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER_HI);
-    ui.visuals_mut().widgets.active.bg_fill = SURFACE_2;
-    ui.visuals_mut().widgets.active.weak_bg_fill = SURFACE_2;
-    ui.spacing_mut().interact_size.x = 132.0;
 }
 
 fn setup_row(ui: &mut Ui, label: &str, help: &str, add: impl FnOnce(&mut Ui)) {
@@ -397,11 +363,7 @@ fn step_done(app: &mut App, ui: &mut Ui) {
     check_line(ui, &account_line);
     check_line(
         ui,
-        &format!(
-            "Days in UTC{} · risk {:.1}%",
-            tz_label(app.tz_offset_mins),
-            app.risk_pct
-        ),
+        &format!("Days in UTC{}", tz_label(app.tz_offset_mins)),
     );
     let live_line = if app.is_linked() {
         format!("MT5: {}", app.live_status_text())

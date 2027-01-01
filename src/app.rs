@@ -107,7 +107,6 @@ pub struct App {
     pub journal_status: String,
     // settings page state
     pub tz_edit: i32,
-    pub balance_edit: f64,
     pub settings_status: String,
     pub confirm_reset: bool,
     pub dirty: bool,
@@ -187,9 +186,6 @@ pub struct App {
     pub confirm_delete_account: Option<i64>,
     // ---------- UI 10X state ----------
     pub fullscreen: bool,
-    pub risk_pct: f64,
-    /// Settings-page edit buffer for risk % (applied together with Save changes).
-    pub risk_edit: f64,
     // first-run onboarding (4 steps, 0-based)
     pub onboard_open: bool,
     pub onboard_step: usize,
@@ -198,7 +194,6 @@ pub struct App {
     pub onboard_currency: String,
     pub onboard_tz: i32,
     pub onboard_balance: f64,
-    pub onboard_risk: f64,
     // toasts
     pub toasts: Vec<Toast>,
     // confirm dialogs rendered centrally by App
@@ -251,11 +246,6 @@ impl App {
             .get_setting("tz_offset_mins")
             .and_then(|s| s.parse::<i32>().ok());
         let tz = tz_saved.unwrap_or(system_tz);
-        let risk_pct = db
-            .get_setting("risk_pct")
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(1.0)
-            .clamp(0.1, 100.0);
         let onboarded_saved = db.get_setting("onboarded").map(|v| v == "1").unwrap_or(false);
         let reduce_motion_saved = db
             .get_setting("reduce_motion")
@@ -333,7 +323,6 @@ impl App {
             j_checklist: vec![false; demo::CHECKLIST.len()],
             journal_status: String::new(),
             tz_edit: tz,
-            balance_edit: initial_balance,
             settings_status: String::new(),
             confirm_reset: false,
             dirty: true,
@@ -398,8 +387,6 @@ impl App {
             // Mirror main.rs: real launches start maximized (not true fullscreen);
             // F11 toggles fullscreen. QA env hooks open windowed.
             fullscreen: false,
-            risk_pct,
-            risk_edit: risk_pct,
             onboard_open: !onboarded_saved,
             onboard_step: 0,
             onboard_choice: OnboardChoice::Undecided,
@@ -407,7 +394,6 @@ impl App {
             onboard_currency: active_currency_code.clone(),
             onboard_tz: tz,
             onboard_balance: if initial_balance > 0.0 { initial_balance } else { 10_000.0 },
-            onboard_risk: risk_pct,
             toasts: Vec::new(),
             confirm_delete_trade: None,
             confirm_clear_journal: false,
@@ -1269,7 +1255,6 @@ impl App {
         if active && trades_changed {
             if let Some(a) = self.accounts.iter().find(|a| a.id == id) {
                 self.initial_balance = a.initial_balance;
-                self.balance_edit = a.initial_balance;
                 self.currency = theme::currency_symbol(&a.currency);
             }
             self.reload();
@@ -1278,7 +1263,6 @@ impl App {
                 self.currency = theme::currency_symbol(&a.currency);
                 if initial_changed {
                     self.initial_balance = a.initial_balance;
-                    self.balance_edit = a.initial_balance;
                 }
             }
             self.recompute();
@@ -1743,7 +1727,6 @@ impl App {
                     if let Some(a) = self.accounts.iter().find(|a| a.id == id).cloned() {
                         self.initial_balance = a.initial_balance;
                         self.currency = theme::currency_symbol(&a.currency);
-                        self.balance_edit = a.initial_balance;
                         self.recompute();
                     }
                     self.live_restart_pending = true;
@@ -1773,7 +1756,6 @@ impl App {
                 } else {
                     self.account_id = 0;
                     self.initial_balance = 0.0;
-                    self.balance_edit = 0.0;
                     self.currency = theme::currency_symbol("USD");
                     self.selected_trade = None;
                     self.trades.clear();
@@ -2093,7 +2075,6 @@ impl App {
                 .filter(|b| *b > 0.0)
                 .unwrap_or(10_000.0);
             self.onboard_tz = self.tz_offset_mins;
-            self.onboard_risk = self.risk_pct;
         }
     }
 
@@ -2208,7 +2189,6 @@ impl App {
         self.account_id = self.accounts.first().map(|a| a.id).unwrap_or(0);
         if let Some(a) = self.accounts.first() {
             self.initial_balance = a.initial_balance;
-            self.balance_edit = a.initial_balance;
             self.currency = theme::currency_symbol(&a.currency);
             self.onboard_currency = a.currency.clone();
             self.onboard_balance = a.initial_balance;
@@ -2219,7 +2199,7 @@ impl App {
         self.init_sync();
     }
 
-    /// Save step 3 (currency, timezone, starting balance, risk %) on Next.
+    /// Save step 3 (currency, timezone, starting balance) on Next.
     pub fn onboard_apply_setup(&mut self) -> Result<(), String> {
         let code = self.onboard_currency.trim().to_ascii_uppercase();
         if code.len() < 3 || code.len() > 5 || !code.chars().all(|c| c.is_ascii_alphabetic()) {
@@ -2229,10 +2209,6 @@ impl App {
         if !(bal.is_finite() && bal > 0.0) {
             return Err("Starting balance should be greater than zero".into());
         }
-        if !(self.onboard_risk.is_finite()) {
-            return Err("Risk per trade should be a number".into());
-        }
-        let risk = self.onboard_risk.clamp(0.1, 100.0);
         let tz = self.onboard_tz.clamp(-720, 840);
         let active_id = self.account_id;
         let mut accounts = self.db.load_accounts();
@@ -2261,15 +2237,9 @@ impl App {
         self.db
             .set_setting("tz_offset_mins", &tz.to_string())
             .map_err(|e| e.to_string())?;
-        self.db
-            .set_setting("risk_pct", &format!("{risk}"))
-            .map_err(|e| e.to_string())?;
         self.tz_offset_mins = tz;
         self.tz_edit = tz;
-        self.risk_pct = risk;
-        self.risk_edit = risk;
         self.onboard_tz = tz;
-        self.onboard_risk = risk;
         self.accounts = self.db.load_accounts();
         let saved_active = self
             .db
@@ -2281,7 +2251,6 @@ impl App {
             .unwrap_or(active_id);
         if let Some(a) = self.accounts.iter().find(|a| a.id == self.account_id) {
             self.initial_balance = a.initial_balance;
-            self.balance_edit = a.initial_balance;
             self.currency = theme::currency_symbol(&a.currency);
             self.onboard_currency = a.currency.clone();
             self.onboard_balance = a.initial_balance;
@@ -2463,37 +2432,17 @@ impl App {
 
     // ---------- settings ----------
 
-    pub fn apply_settings(&mut self) {
+    pub fn apply_timezone(&mut self) {
         let tz = self.tz_edit.clamp(-720, 840);
-        let bal = self.balance_edit.max(1.0);
-        let risk = self.risk_edit.clamp(0.1, 100.0);
-        let mut ok = true;
-        if let Err(e) = self.db.set_setting("tz_offset_mins", &tz.to_string()) {
-            self.settings_status = format!("Failed: {e}");
-            ok = false;
-        }
-        if let Err(e) = self
-            .db
-            .set_setting("risk_pct", &format!("{risk}"))
-        {
-            self.settings_status = format!("Failed: {e}");
-            ok = false;
-        }
-        if let Err(e) = self.db.update_account_balance(self.account_id, bal) {
-            self.settings_status = format!("Failed: {e}");
-            ok = false;
-        }
-        if ok {
-            self.tz_offset_mins = tz;
-            self.initial_balance = bal;
-            self.risk_pct = risk;
-            self.risk_edit = risk;
-            if let Some(a) = self.accounts.iter_mut().find(|a| a.id == self.account_id) {
-                a.initial_balance = bal;
+        self.tz_edit = tz;
+        match self.db.set_setting("tz_offset_mins", &tz.to_string()) {
+            Ok(()) => {
+                self.tz_offset_mins = tz;
+                self.recompute();
+                self.load_journal_buffers();
+                self.settings_status = "Timezone saved".into();
             }
-            self.recompute();
-            self.load_journal_buffers();
-            self.settings_status = "Settings saved".into();
+            Err(e) => self.settings_status = format!("Failed: {e}"),
         }
     }
 
@@ -2517,10 +2466,6 @@ impl App {
                 let _ = self.db.set_setting("seeded", "1");
                 let _ = self.db.set_setting("onboarded", "1");
                 let _ = self.db.set_setting("tz_offset_mins", &self.tz_offset_mins.to_string());
-                let _ = self
-                    .db
-                    .set_setting("risk_pct", &format!("{:.1}", self.risk_pct));
-                self.risk_edit = self.risk_pct;
             }
             Err(e) => {
                 self.settings_status = format!("Reset failed: {e}");
@@ -2536,7 +2481,6 @@ impl App {
             .first()
             .map(|a| theme::currency_symbol(&a.currency))
             .unwrap_or_else(|| theme::currency_symbol("USD"));
-        self.balance_edit = self.initial_balance;
         self.selected_trade = None;
         self.reload();
         self.load_journal_buffers();
@@ -3304,7 +3248,6 @@ impl App {
             let _ = self.db.set_setting("active_account", &a.id.to_string());
             self.initial_balance = a.initial_balance;
             self.currency = theme::currency_symbol(&a.currency);
-            self.balance_edit = a.initial_balance;
             self.selected_trade = None;
             self.t_symbol = None;
             self.t_setup = None;

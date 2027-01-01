@@ -13,7 +13,7 @@ that actually improve your trading.
 │  Journal     two-pane day list + editor, mood, rules checklist, autosave │
 │  Reports     summary strip, breakdown tables, R distribution, risk stats │
 │  Accounts    live MT5 balance + status, connect form, manual import      │
-│  Settings    accounts, starting balance, timezone, export, demo reset    │
+│  Settings    accounts, timezone, export, demo reset                      │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -45,12 +45,12 @@ that actually improve your trading.
   watched folder for statements and the bundled `TraderLogSync.mq5` EA spool, plus HTML/CSV/JSONL
   import. Re-imports are incremental (deals stored by ticket, positions rebuilt and upserted).
 - **Settings** — accounts manager (add / edit / switch / delete: name, broker, MT5 login, server,
-  currency, starting balance, demo flag), timezone offset (defaults to the system timezone,
-  PKT = +300 min), risk per trade, CSV export, reduce-motion toggle, onboarding replay, and a
+  currency, starting balance, demo flag), timezone offset (saved immediately; defaults to the
+  system timezone, PKT = +300 min), CSV export, reduce-motion toggle, onboarding replay, and a
   confirm-guarded reset that regenerates the demo data.
 - **First-run setup** — a fresh database opens a 4-step wizard instead of an empty app: choose
   Connect MT5 / Explore with demo data / Start blank, then quick setup (currency, timezone,
-  starting balance, risk %). You can replay it from Settings anytime.
+  starting balance). You can replay it from Settings anytime.
 - **Demo data** — only created when you pick "Explore with demo data" in the wizard or Reset demo
   in Settings: 180 days of realistic trades across 6 symbols (EURUSD, GBPUSD, XAUUSD, US30, BTCUSD,
   NAS100), 5 setups, emotions, tags and some journal entries. Built-in deterministic generator,
@@ -87,8 +87,8 @@ Or use the helper scripts:
 ### Install on Linux (.deb)
 
 ```bash
-./package-deb.sh                                    # icons + release build + dist/traderlog_0.1.4_amd64.deb
-sudo apt install ./dist/traderlog_0.1.4_amd64.deb   # binary, icon, menu entry, AppStream metadata
+./package-deb.sh                                    # icons + release build + dist/traderlog_0.1.5_amd64.deb
+sudo apt install ./dist/traderlog_0.1.5_amd64.deb   # binary, icon, menu entry, AppStream metadata
 gtk-launch traderlog                                # or pick TraderLog in Applications
 ```
 
@@ -141,7 +141,7 @@ A fresh database has no `onboarded` setting, so the app opens the setup wizard:
 2. **Connect MT5** (only for the MT5 path; "I'll do this later" skips it) — same read-only form as
    the Accounts page: broker server search, account number, investor password, optional name,
    remember-password checkbox. Passwords go to the keyring, never SQLite or logs.
-3. **Quick setup** — currency, timezone, starting balance, risk per trade.
+3. **Quick setup** — currency, timezone, starting balance.
 4. **You're set** — summary of what is in place + shortcuts.
 
 Finishing (or skipping with Esc / "Skip setup") writes `onboarded=1`. Existing databases that

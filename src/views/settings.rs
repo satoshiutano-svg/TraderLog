@@ -482,9 +482,8 @@ fn accounts_card(app: &mut App, ui: &mut Ui, w: f32) {
 // ---------- General: defaults ----------
 
 fn prefs_card(app: &mut App, ui: &mut Ui, w: f32) {
-    let sym = app.currency.clone();
-    let mut save = false;
     let mut onboarding = false;
+    let mut tz_changed = false;
     card_col(ui, w, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         setting_row(
@@ -493,41 +492,11 @@ fn prefs_card(app: &mut App, ui: &mut Ui, w: f32) {
             "Used for days, sessions and report boundaries",
             222.0,
             |ui| {
-                tz_stepper(ui, &mut app.tz_edit);
+                if tz_stepper(ui, &mut app.tz_edit) {
+                    tz_changed = true;
+                }
                 let txt = format!("UTC{}", tz_label(app.tz_edit));
                 pill(ui, &txt, TEXT, SURFACE_2);
-            },
-        );
-        hline(ui);
-        setting_row(
-            ui,
-            "Starting balance",
-            "Used for return % and equity curve",
-            190.0,
-            |ui| {
-                styled_drag_money(ui, &mut app.balance_edit, &sym, 190.0, 44.0);
-            },
-        );
-        hline(ui);
-        setting_row(
-            ui,
-            "Risk per trade",
-            "Your normal risk, shown as context in reports",
-            120.0,
-            |ui| {
-                let _ = risk_control(ui, &mut app.risk_edit);
-            },
-        );
-        hline(ui);
-        setting_row(
-            ui,
-            "Save changes",
-            "Applies timezone, risk and starting balance",
-            150.0,
-            |ui| {
-                if primary_button(ui, "Save changes").clicked() {
-                    save = true;
-                }
             },
         );
         hline(ui);
@@ -543,9 +512,8 @@ fn prefs_card(app: &mut App, ui: &mut Ui, w: f32) {
             },
         );
     });
-    if save {
-        app.risk_edit = app.risk_edit.clamp(0.1, 100.0);
-        app.apply_settings();
+    if tz_changed {
+        app.apply_timezone();
         let st = app.settings_status.clone();
         if st.to_ascii_lowercase().contains("fail") {
             app.toast_error(st);
@@ -682,7 +650,8 @@ fn step_button(ui: &mut Ui, left: bool) -> Response {
 }
 
 /// UTC offset pill is drawn by the caller to the left; this is the stepper + drag field.
-fn tz_stepper(ui: &mut Ui, tz: &mut i32) {
+fn tz_stepper(ui: &mut Ui, tz: &mut i32) -> bool {
+    let before = *tz;
     ui.allocate_ui_with_layout(
         vec2(130.0, 44.0),
         Layout::left_to_right(egui::Align::Center),
@@ -720,42 +689,22 @@ fn tz_stepper(ui: &mut Ui, tz: &mut i32) {
                 });
         },
     );
+    *tz != before
 }
 
-fn risk_control(ui: &mut Ui, value: &mut f64) -> bool {
+/// Flat mono money input: currency symbol + click-and-type field in one box.
+/// Returns true when the parsed value changed. Never scrubs on drag.
+pub(crate) fn money_input(ui: &mut Ui, value: &mut f64, cur: &str, width: f32, row_h: f32) -> bool {
+    let edit_id = ui.scope_id().with("money_input_edit");
+    let buf_id = edit_id.with("buf");
+    let has_focus = ui.memory(|m| m.has_focus(edit_id));
+    let mut buf = if has_focus {
+        ui.memory(|m| m.data.get_temp::<String>(buf_id))
+            .unwrap_or_else(|| format!("{value:.2}"))
+    } else {
+        format!("{value:.2}")
+    };
     let mut changed = false;
-    ui.allocate_ui_with_layout(
-        vec2(120.0, 44.0),
-        Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            egui::Frame::new()
-                .fill(FIELD)
-                .stroke(Stroke::new(1.0, BORDER))
-                .corner_radius(CornerRadius::same(R_CTRL))
-                .inner_margin(egui::Margin::symmetric(10, 5))
-                .show(ui, |ui| {
-                    ui.set_width(100.0);
-                    ui.horizontal(|ui| {
-                        frameless_drag(ui, |ui| {
-                            ui.spacing_mut().interact_size.x = 96.0;
-                            let r = ui.add(
-                                egui::DragValue::new(value)
-                                    .speed(0.1)
-                                    .range(0.1..=100.0)
-                                    .max_decimals(1)
-                                    .suffix("%"),
-                            );
-                            changed = r.changed();
-                        });
-                    });
-                });
-        },
-    );
-    changed
-}
-
-/// Flat mono money drag control (currency symbol + frameless DragValue in one field box).
-pub(crate) fn styled_drag_money(ui: &mut Ui, value: &mut f64, cur: &str, width: f32, row_h: f32) {
     ui.allocate_ui_with_layout(
         vec2(width, row_h),
         Layout::left_to_right(egui::Align::Center),
@@ -771,20 +720,41 @@ pub(crate) fn styled_drag_money(ui: &mut Ui, value: &mut f64, cur: &str, width: 
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         ui.label(RichText::new(cur).font(font_mono(12.0)).color(MUTED));
-                        frameless_drag(ui, |ui| {
-                            ui.spacing_mut().interact_size.x = (inner - 32.0).max(60.0);
-                            ui.add(
-                                egui::DragValue::new(value)
-                                    .speed(100.0)
-                                    .range(0.0..=1e12)
-                                    .max_decimals(2)
-                                    .custom_formatter(|v, _| thousands(v)),
-                            );
-                        });
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut buf)
+                                .id(edit_id)
+                                .frame(egui::Frame::NONE)
+                                .desired_width((inner - 24.0).max(50.0))
+                                .font(egui::TextStyle::Monospace)
+                                .text_color(TEXT)
+                                .char_limit(18),
+                        );
+                        if resp.changed() {
+                            let cleaned: String = buf
+                                .chars()
+                                .filter(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+                                .collect();
+                            if cleaned != buf {
+                                buf = cleaned;
+                            }
+                            if let Ok(v) = buf.trim().replace(',', "").parse::<f64>() {
+                                if v.is_finite() && v >= 0.0 {
+                                    *value = v;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if resp.lost_focus() || resp.gained_focus() {
+                            ui.ctx().request_repaint();
+                        }
                     });
                 });
         },
     );
+    ui.memory_mut(|m| {
+        m.data.insert_temp(buf_id, buf);
+    });
+    changed
 }
 
 /// Read-only data-folder path with a Copy action.
